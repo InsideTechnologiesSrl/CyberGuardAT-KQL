@@ -1,0 +1,37 @@
+id: 91280aae-0d30-4c3b-81d8-b04980f9af86
+name: 'NemesIIS (CVE-2026-142748) - Exposure of IIS Servers'
+description: |
+  Devices that Defender Vulnerability Management reports as exposed to NemesIIS (CVE-2026-142748, .NET Framework update of December 8, 2026), to CVE-2026-105519 (out-of-band IIS update of December 10) or to IIS2Bleed (CVE-2026-145705, HTTP.sys leak of web.config), with the recommended update. Servers actually running IIS (w3wp.exe seen in the last 7 days) come first. Windows Server 2012 and 2012 R2 hosts running IIS are added even without a CVE match: they are vulnerable and receive no fix. After installing the .NET update a full reboot is required; restarting IIS or recycling application pools is not enough.
+group: defender-for-endpoint
+mitreNotApplicable: Exposure assessment from vulnerability management data, not a detection of attacker activity
+tags:
+  - Investigation
+  - NemesIIS
+  - CVE-2026-142748
+version: 1.0.0
+added: 2026-12-14
+author: Silvio Di Benedetto
+query: |
+  let cves = dynamic(["CVE-2026-142748", "CVE-2026-105519", "CVE-2026-145705"]);
+  let iisServers = DeviceProcessEvents
+  | where Timestamp > ago(7d)
+  | where FileName =~ "w3wp.exe"
+  | distinct DeviceId
+  | extend RunsIis = true;
+  let exposed = DeviceTvmSoftwareVulnerabilities
+  | where CveId in (cves)
+  | summarize Cves = make_set(CveId), Software = make_set(strcat(SoftwareName, " ", SoftwareVersion)),
+      RecommendedUpdates = make_set(RecommendedSecurityUpdate)
+      by DeviceId, DeviceName, OSPlatform;
+  let unsupported = DeviceInfo
+  | where Timestamp > ago(7d)
+  | where OSPlatform in ("WindowsServer2012", "WindowsServer2012R2")
+  | summarize arg_max(Timestamp, DeviceName, OSPlatform) by DeviceId
+  | join kind=inner iisServers on DeviceId
+  | where DeviceId !in ((exposed | project DeviceId))
+  | project DeviceId, DeviceName, OSPlatform, Cves = dynamic(["no fix: end of support"]);
+  union exposed, unsupported
+  | join kind=leftouter iisServers on DeviceId
+  | extend RunsIis = coalesce(RunsIis, false)
+  | project DeviceName, OSPlatform, RunsIis, Cves, RecommendedUpdates, Software
+  | order by RunsIis desc, DeviceName asc

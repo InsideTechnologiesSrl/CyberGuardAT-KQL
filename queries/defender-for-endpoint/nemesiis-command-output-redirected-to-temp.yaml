@@ -1,0 +1,36 @@
+id: 2d2268a4-991c-49fd-8d52-253fb260b56d
+name: 'NemesIIS (CVE-2026-142748) - Command Output Redirected to C:\Windows\Temp\o_*.txt'
+description: |
+  After exploiting NemesIIS the attacker cannot read command output directly: the IIS worker runs "cmd.exe /c <command> > C:\Windows\TEMP\o_<6 characters>.txt 2>&1" and reads the file back with a second request. The query matches that command line, the creation of the o_*.txt files by cmd.exe and the "set /a" arithmetic used to check that code execution works. Preserve the o_*.txt files and the IIS logs before cleaning up: they record what the attacker ran.
+group: defender-for-endpoint
+tactics:
+  - Execution
+  - Discovery
+relevantTechniques:
+  - T1059.003
+  - T1082
+tags:
+  - Hunting
+  - NemesIIS
+  - CVE-2026-142748
+version: 1.0.0
+added: 2026-12-14
+author: Silvio Di Benedetto
+credits: Artifacts described by Huntress and Prophet Security (December 2026)
+query: |
+  let lookback = 30d;
+  let outputFile = @"(?i)\\windows\\temp\\o_[a-z0-9]{6}\.txt";
+  union
+  (DeviceProcessEvents
+  | where Timestamp > ago(lookback)
+  | where FileName =~ "cmd.exe" and InitiatingProcessFileName =~ "w3wp.exe"
+  | where ProcessCommandLine matches regex outputFile or ProcessCommandLine has "set /a"
+  | extend Signal = iff(ProcessCommandLine matches regex outputFile, "output redirected to o_*.txt", "set /a probe from IIS worker")),
+  (DeviceFileEvents
+  | where Timestamp > ago(lookback)
+  | where ActionType == "FileCreated" and InitiatingProcessFileName =~ "cmd.exe"
+  | where FolderPath matches regex outputFile
+  | extend Signal = "o_*.txt created", ProcessCommandLine = InitiatingProcessCommandLine)
+  | project Timestamp, DeviceName, Signal, AccountName, ProcessCommandLine, FolderPath,
+      InitiatingProcessFileName, InitiatingProcessParentFileName
+  | order by Timestamp desc

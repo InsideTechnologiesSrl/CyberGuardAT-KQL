@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "attackVersion": "20.1",
-  "count": 183,
+  "count": 191,
   "groups": [
     {
       "key": "entra-id",
@@ -72,6 +72,11 @@
       "key": "file-server",
       "name": "File Server",
       "color": "#f4a261"
+    },
+    {
+      "key": "iis-web-server",
+      "name": "Microsoft IIS / ASP.NET",
+      "color": "#e76f51"
     },
     {
       "key": "windows-security-events",
@@ -1433,6 +1438,32 @@
       "query": "DeviceFileEvents\n| where ActionType in (\"FileModified\", \"FileCreated\")\n| where FileName in~ (\"web.config\", \"appsettings.json\", \"config.xml\", \".env\", \"wp-config.php\", \"settings.py\")\n| extend AccountName = InitiatingProcessAccountName\n| project Timestamp, DeviceName, AccountName, FileName, FolderPath, InitiatingProcessFileName\n| order by Timestamp desc"
     },
     {
+      "id": "01b6b251-e953-4568-9ec9-5cc680aca997",
+      "name": "ASP.NET machineKey and web.config Secrets Harvesting",
+      "description": "Commands that read the ASP.NET machineKey or sweep configuration files for secrets: appcmd listing the machineKey section, aspnet_regiis decrypting it, reg.exe queries of the AutoGenKeys, PowerShell reading validationKey/decryptionKey and findstr searching for connection strings or cloud keys. With the machineKey an attacker can forge ViewState and regain code execution even after the patch. Seen after NemesIIS (CVE-2026-142748) exploitation, but valid for any IIS compromise. Rows started by the IIS worker (w3wp.exe) come first: from there the activity is almost never administrative. If anything is found, rotate the machineKey after patching, not before, and every secret the application pool can read.",
+      "group": "defender-for-endpoint",
+      "tactics": [
+        "CredentialAccess"
+      ],
+      "relevantTechniques": [
+        "T1552.001"
+      ],
+      "mitreNotApplicable": null,
+      "tags": [
+        "Hunting",
+        "NemesIIS"
+      ],
+      "requiredDataConnectors": [],
+      "version": "1.0.0",
+      "added": "2026-12-14",
+      "updated": null,
+      "author": "Silvio Di Benedetto",
+      "credits": "Techniques described by Unit 42, Huntress and Prophet Security (December 2026)",
+      "legacyId": null,
+      "path": "queries/defender-for-endpoint/aspnet-machinekey-and-config-secrets-harvesting.yaml",
+      "query": "let lookback = 30d;\nDeviceProcessEvents\n| where Timestamp > ago(lookback)\n| where (FileName =~ \"appcmd.exe\" and ProcessCommandLine has \"machineKey\")\n    or (FileName =~ \"aspnet_regiis.exe\" and ProcessCommandLine has \"machineKey\" and ProcessCommandLine has_any (\"-pd\", \"-pdf\", \"-px\"))\n    or (FileName =~ \"reg.exe\" and ProcessCommandLine has \"AutoGenKeys\")\n    or (FileName in~ (\"powershell.exe\", \"pwsh.exe\") and ProcessCommandLine has_any (\"machineKey\", \"validationKey\", \"decryptionKey\"))\n    or (FileName =~ \"findstr.exe\" and ProcessCommandLine has_any (\"connectionString\", \"machineKey\", \"AWS_ACCESS_KEY_ID\", \"AccountKey=\"))\n| extend FromIisWorker = InitiatingProcessFileName =~ \"w3wp.exe\" or InitiatingProcessParentFileName =~ \"w3wp.exe\"\n| project Timestamp, DeviceName, AccountName, FileName, ProcessCommandLine,\n    InitiatingProcessFileName, InitiatingProcessParentFileName, FromIisWorker\n| order by FromIisWorker desc, Timestamp desc"
+    },
+    {
       "id": "f3f8c855-a9d9-5c2c-a5d9-b66e81334892",
       "name": "Certutil Used as Downloader (LOLBin Abuse)",
       "description": "certutil.exe invoked with download flags (-urlcache, -f, -split) and HTTP URLs — Living-off-the-Land Binary abuse to fetch payloads while bypassing proxy and AV controls (T1140 — Deobfuscate/Decode).",
@@ -1646,6 +1677,33 @@
       "legacyId": "file-6",
       "path": "queries/defender-for-endpoint/files-copied-to-removable-usb-drives.yaml",
       "query": "DeviceFileEvents\n| where ActionType == \"FileCopied\"\n    or (ActionType == \"FileCreated\" and (FolderPath startswith @\"E:\\\" or FolderPath startswith @\"F:\\\"))\n| extend AccountName = InitiatingProcessAccountName\n| project Timestamp, DeviceName, AccountName, ActionType, FileName, FolderPath, InitiatingProcessFileName\n| order by Timestamp desc"
+    },
+    {
+      "id": "e4256a36-2097-4ec0-bae9-cab4e6299862",
+      "name": "IIS Web Shells and ASP.NET Pre-Start Persistence",
+      "description": "Server pages (.aspx, .ashx, .asmx, .asp, .cshtml) written by the IIS worker, a compiler, a shell or a downloader, the \"_vti_<6 hex>.aspx\" web shells dropped in aspnet_client, system_web, Config and App_Start after NemesIIS (CVE-2026-142748) exploitation, and changes to preStartInitList.web made by anything other than the ASP.NET runtime: one cluster listed its own DLL there so that it loads at every application pool start, without services, scheduled tasks or Run keys. Deployments made by publishing tools show up too: exclude them by process or folder after the first review.",
+      "group": "defender-for-endpoint",
+      "tactics": [
+        "Persistence"
+      ],
+      "relevantTechniques": [
+        "T1505.003",
+        "T1505.004"
+      ],
+      "mitreNotApplicable": null,
+      "tags": [
+        "Hunting",
+        "NemesIIS"
+      ],
+      "requiredDataConnectors": [],
+      "version": "1.0.0",
+      "added": "2026-12-14",
+      "updated": null,
+      "author": "Silvio Di Benedetto",
+      "credits": "Artifacts described by Huntress and Unit 42 (December 2026)",
+      "legacyId": null,
+      "path": "queries/defender-for-endpoint/iis-web-shells-and-prestart-persistence.yaml",
+      "query": "let lookback = 30d;\nlet writers = dynamic([\"w3wp.exe\", \"cmd.exe\", \"powershell.exe\", \"pwsh.exe\", \"vbc.exe\", \"csc.exe\", \"certutil.exe\", \"msbuild.exe\"]);\nlet runtime = dynamic([\"w3wp.exe\", \"csc.exe\", \"vbc.exe\", \"aspnet_compiler.exe\"]);\nDeviceFileEvents\n| where Timestamp > ago(lookback)\n| where ActionType in (\"FileCreated\", \"FileModified\", \"FileRenamed\")\n| extend Signal = case(\n    FileName matches regex @\"(?i)^_vti_[0-9a-f]{6}\\.aspx$\", \"_vti_ web shell name\",\n    FileName =~ \"preStartInitList.web\" and not(InitiatingProcessFileName in~ (runtime)), \"preStartInitList.web changed outside ASP.NET\",\n    FileName matches regex @\"(?i)\\.(aspx|ashx|asmx|asp|cshtml)$\" and InitiatingProcessFileName in~ (writers)\n        and not(FolderPath has \"Temporary ASP.NET Files\"), \"server page written by worker, shell or compiler\",\n    \"\")\n| where isnotempty(Signal)\n// PowerShell PackageManagement writes random .asp files in its temp folders: not web content\n| where not(FolderPath has @\"\\Microsoft.PackageManagement\\\")\n| project Timestamp, DeviceName, Signal, FolderPath, SHA256, InitiatingProcessFileName,\n    InitiatingProcessCommandLine, InitiatingProcessAccountName\n| order by Timestamp desc"
     },
     {
       "id": "f70ae253-56c2-5692-80b1-6410cfec0aa4",
@@ -1864,6 +1922,123 @@
       "legacyId": "mde-16",
       "path": "queries/defender-for-endpoint/mass-file-rename-ransomware-early-indicator.yaml",
       "query": "DeviceFileEvents\n| where ActionType == \"FileRenamed\"\n| where Timestamp > ago(1h)\n| extend AccountName = InitiatingProcessAccountName\n| summarize RenamedFiles = count(), Extensions = make_set(tostring(split(FileName, \".\")[-1])) by DeviceName, AccountName, bin(Timestamp, 10m)\n| where RenamedFiles > 100\n| order by RenamedFiles desc"
+    },
+    {
+      "id": "2d2268a4-991c-49fd-8d52-253fb260b56d",
+      "name": "NemesIIS (CVE-2026-142748) - Command Output Redirected to C:\\Windows\\Temp\\o_*.txt",
+      "description": "After exploiting NemesIIS the attacker cannot read command output directly: the IIS worker runs \"cmd.exe /c <command> > C:\\Windows\\TEMP\\o_<6 characters>.txt 2>&1\" and reads the file back with a second request. The query matches that command line, the creation of the o_*.txt files by cmd.exe and the \"set /a\" arithmetic used to check that code execution works. Preserve the o_*.txt files and the IIS logs before cleaning up: they record what the attacker ran.",
+      "group": "defender-for-endpoint",
+      "tactics": [
+        "Execution",
+        "Discovery"
+      ],
+      "relevantTechniques": [
+        "T1059.003",
+        "T1082"
+      ],
+      "mitreNotApplicable": null,
+      "tags": [
+        "Hunting",
+        "NemesIIS",
+        "CVE-2026-142748"
+      ],
+      "requiredDataConnectors": [],
+      "version": "1.0.0",
+      "added": "2026-12-14",
+      "updated": null,
+      "author": "Silvio Di Benedetto",
+      "credits": "Artifacts described by Huntress and Prophet Security (December 2026)",
+      "legacyId": null,
+      "path": "queries/defender-for-endpoint/nemesiis-command-output-redirected-to-temp.yaml",
+      "query": "let lookback = 30d;\nlet outputFile = @\"(?i)\\\\windows\\\\temp\\\\o_[a-z0-9]{6}\\.txt\";\nunion\n(DeviceProcessEvents\n| where Timestamp > ago(lookback)\n| where FileName =~ \"cmd.exe\" and InitiatingProcessFileName =~ \"w3wp.exe\"\n| where ProcessCommandLine matches regex outputFile or ProcessCommandLine has \"set /a\"\n| extend Signal = iff(ProcessCommandLine matches regex outputFile, \"output redirected to o_*.txt\", \"set /a probe from IIS worker\")),\n(DeviceFileEvents\n| where Timestamp > ago(lookback)\n| where ActionType == \"FileCreated\" and InitiatingProcessFileName =~ \"cmd.exe\"\n| where FolderPath matches regex outputFile\n| extend Signal = \"o_*.txt created\", ProcessCommandLine = InitiatingProcessCommandLine)\n| project Timestamp, DeviceName, Signal, AccountName, ProcessCommandLine, FolderPath,\n    InitiatingProcessFileName, InitiatingProcessParentFileName\n| order by Timestamp desc"
+    },
+    {
+      "id": "91280aae-0d30-4c3b-81d8-b04980f9af86",
+      "name": "NemesIIS (CVE-2026-142748) - Exposure of IIS Servers",
+      "description": "Devices that Defender Vulnerability Management reports as exposed to NemesIIS (CVE-2026-142748, .NET Framework update of December 8, 2026), to CVE-2026-105519 (out-of-band IIS update of December 10) or to IIS2Bleed (CVE-2026-145705, HTTP.sys leak of web.config), with the recommended update. Servers actually running IIS (w3wp.exe seen in the last 7 days) come first. Windows Server 2012 and 2012 R2 hosts running IIS are added even without a CVE match: they are vulnerable and receive no fix. After installing the .NET update a full reboot is required; restarting IIS or recycling application pools is not enough.",
+      "group": "defender-for-endpoint",
+      "tactics": [],
+      "relevantTechniques": [],
+      "mitreNotApplicable": "Exposure assessment from vulnerability management data, not a detection of attacker activity",
+      "tags": [
+        "Investigation",
+        "NemesIIS",
+        "CVE-2026-142748"
+      ],
+      "requiredDataConnectors": [],
+      "version": "1.0.0",
+      "added": "2026-12-14",
+      "updated": null,
+      "author": "Silvio Di Benedetto",
+      "credits": null,
+      "legacyId": null,
+      "path": "queries/defender-for-endpoint/nemesiis-iis-exposure-vulnerable-servers.yaml",
+      "query": "let cves = dynamic([\"CVE-2026-142748\", \"CVE-2026-105519\", \"CVE-2026-145705\"]);\nlet iisServers = DeviceProcessEvents\n| where Timestamp > ago(7d)\n| where FileName =~ \"w3wp.exe\"\n| distinct DeviceId\n| extend RunsIis = true;\nlet exposed = DeviceTvmSoftwareVulnerabilities\n| where CveId in (cves)\n| summarize Cves = make_set(CveId), Software = make_set(strcat(SoftwareName, \" \", SoftwareVersion)),\n    RecommendedUpdates = make_set(RecommendedSecurityUpdate)\n    by DeviceId, DeviceName, OSPlatform;\nlet unsupported = DeviceInfo\n| where Timestamp > ago(7d)\n| where OSPlatform in (\"WindowsServer2012\", \"WindowsServer2012R2\")\n| summarize arg_max(Timestamp, DeviceName, OSPlatform) by DeviceId\n| join kind=inner iisServers on DeviceId\n| where DeviceId !in ((exposed | project DeviceId))\n| project DeviceId, DeviceName, OSPlatform, Cves = dynamic([\"no fix: end of support\"]);\nunion exposed, unsupported\n| join kind=leftouter iisServers on DeviceId\n| extend RunsIis = coalesce(RunsIis, false)\n| project DeviceName, OSPlatform, RunsIis, Cves, RecommendedUpdates, Software\n| order by RunsIis desc, DeviceName asc"
+    },
+    {
+      "id": "ee2fa162-6a11-49df-8dbd-17d08a0f6c88",
+      "name": "NemesIIS (CVE-2026-142748) - IIS Worker Compiles Code Then Starts a Shell",
+      "description": "NemesIIS smuggles code into the ASP.NET compiler: the IIS worker process (w3wp.exe) starts vbc.exe or csc.exe and, within a minute, the same worker starts a shell, a discovery command or a downloader. Compiling alone is normal for ASP.NET sites; the sequence compiler + shell from the same worker is the strong signal. MSBuild started by w3wp.exe has no legitimate use and is always worth a look.",
+      "group": "defender-for-endpoint",
+      "tactics": [
+        "InitialAccess",
+        "Execution",
+        "Discovery"
+      ],
+      "relevantTechniques": [
+        "T1190",
+        "T1059.003",
+        "T1082",
+        "T1033"
+      ],
+      "mitreNotApplicable": null,
+      "tags": [
+        "Hunting",
+        "NemesIIS",
+        "CVE-2026-142748"
+      ],
+      "requiredDataConnectors": [],
+      "version": "1.0.0",
+      "added": "2026-12-14",
+      "updated": null,
+      "author": "Silvio Di Benedetto",
+      "credits": "Process chain described by Unit 42, Huntress and Prophet Security (December 2026)",
+      "legacyId": null,
+      "path": "queries/defender-for-endpoint/nemesiis-iis-worker-compiler-followed-by-shell.yaml",
+      "query": "let lookback = 14d;\nlet window = 60s;\nlet compiles = DeviceProcessEvents\n| where Timestamp > ago(lookback)\n| where InitiatingProcessFileName =~ \"w3wp.exe\" and FileName in~ (\"vbc.exe\", \"csc.exe\")\n| project DeviceId, DeviceName, CompileTime = Timestamp, WorkerPid = InitiatingProcessId, Compiler = FileName,\n    AppPool = extract(@'-ap\\s+\"([^\"]+)\"', 1, InitiatingProcessCommandLine);\nlet children = DeviceProcessEvents\n| where Timestamp > ago(lookback)\n| where InitiatingProcessFileName =~ \"w3wp.exe\"\n| where FileName in~ (\"cmd.exe\", \"powershell.exe\", \"pwsh.exe\", \"whoami.exe\", \"hostname.exe\", \"ipconfig.exe\",\n    \"systeminfo.exe\", \"tasklist.exe\", \"netstat.exe\", \"net.exe\", \"net1.exe\", \"route.exe\", \"certutil.exe\", \"msbuild.exe\", \"reg.exe\")\n| project DeviceId, ChildTime = Timestamp, WorkerPid = InitiatingProcessId, Child = tolower(FileName), ProcessCommandLine, AccountName;\ncompiles\n| join kind=inner children on DeviceId, WorkerPid\n| where ChildTime between (CompileTime .. (CompileTime + window))\n| summarize FirstSeen = min(CompileTime), LastSeen = max(ChildTime), Compilers = make_set(Compiler),\n    Children = make_set(Child), Commands = make_set(ProcessCommandLine, 25)\n    by DeviceName, AppPool, AccountName\n| extend MsBuildFromWorker = set_has_element(Children, \"msbuild.exe\")\n| order by MsBuildFromWorker desc, LastSeen desc"
+    },
+    {
+      "id": "46308903-39f0-4953-bc1f-ef19c9cd0bac",
+      "name": "NemesIIS (CVE-2026-142748) - MSBuild DeviceHealth Loader and Sorry Ransomware",
+      "description": "One ransomware chain seen after NemesIIS exploitation drops task.xml, project.xml and payload.dat in C:\\ProgramData\\DeviceHealth_<id>, registers a hidden SYSTEM scheduled task under \\Microsoft\\Windows\\DeviceHealth\\ and runs \"MSBuild.exe /nologo /v:q /nr:false /m:1 project.xml\" to load the encryptor in memory, then stops SQL Server and MySQL services and renames files to .sorry. The query reports each stage it finds: MSBuild started by w3wp.exe or on a DeviceHealth project.xml, the scheduled task, the files in the DeviceHealth folders and traffic to the command-and-control address reported by Huntress.",
+      "group": "defender-for-endpoint",
+      "tactics": [
+        "Execution",
+        "Persistence",
+        "Stealth",
+        "Impact"
+      ],
+      "relevantTechniques": [
+        "T1127.001",
+        "T1053.005",
+        "T1486"
+      ],
+      "mitreNotApplicable": null,
+      "tags": [
+        "Hunting",
+        "Ransomware",
+        "NemesIIS",
+        "CVE-2026-142748"
+      ],
+      "requiredDataConnectors": [],
+      "version": "1.0.0",
+      "added": "2026-12-14",
+      "updated": null,
+      "author": "Silvio Di Benedetto",
+      "credits": "Chain and indicators described by Huntress and Unit 42 (December 2026)",
+      "legacyId": null,
+      "path": "queries/defender-for-endpoint/nemesiis-msbuild-devicehealth-ransomware-chain.yaml",
+      "query": "let lookback = 30d;\nlet c2 = dynamic([\"198.211.104.54\"]);\nunion\n(DeviceProcessEvents\n| where Timestamp > ago(lookback)\n| where FileName =~ \"msbuild.exe\"\n| where InitiatingProcessFileName =~ \"w3wp.exe\" or ProcessCommandLine matches regex @\"(?i)\\\\programdata\\\\devicehealth_[0-9a-f]+\\\\project\\.xml\"\n| extend Signal = iff(InitiatingProcessFileName =~ \"w3wp.exe\", \"MSBuild started by IIS worker\", \"MSBuild on DeviceHealth project.xml\")),\n(DeviceEvents\n| where Timestamp > ago(lookback)\n| where ActionType == \"ScheduledTaskCreated\"\n| extend TaskName = tostring(parse_json(AdditionalFields).TaskName)\n| where TaskName matches regex @\"(?i)\\\\microsoft\\\\windows\\\\devicehealth\\\\d[0-9a-f]{10}\"\n| extend Signal = \"Scheduled task under \\\\Microsoft\\\\Windows\\\\DeviceHealth\", ProcessCommandLine = TaskName),\n(DeviceFileEvents\n| where Timestamp > ago(lookback)\n| where ActionType == \"FileCreated\"\n| where FolderPath matches regex @\"(?i)\\\\programdata\\\\devicehealth_(marker_)?[0-9a-f]+\"\n| extend Signal = \"File in C:\\\\ProgramData\\\\DeviceHealth_*\"),\n(DeviceNetworkEvents\n| where Timestamp > ago(lookback)\n| where RemoteIP in (c2)\n| extend Signal = \"Connection to known C2\", ProcessCommandLine = InitiatingProcessCommandLine)\n| summarize FirstSeen = min(Timestamp), LastSeen = max(Timestamp), Events = count(),\n    Details = make_set(coalesce(ProcessCommandLine, FolderPath, RemoteIP), 20)\n    by DeviceName, Signal\n| order by FirstSeen asc"
     },
     {
       "id": "3ece34ea-6e0e-54f2-8274-a88ea027796b",
@@ -3961,6 +4136,59 @@
       "legacyId": "fw-2",
       "path": "queries/fortinet-fortigate/fortinet-cpu-memory-utilization-over-time.yaml",
       "query": "CommonSecurityLog\n| where Computer contains \"fw01\" // replace with your firewall hostname\n| where DeviceEventClassID contains \"40704\"\n| extend CPU = toint(extract(\"average CPU: (\\\\d+)\", 1, Message))\n| extend Memory = toint(extract(\"memory:\\\\s+(\\\\d+)\", 1, Message))\n| project TimeGenerated, CPU, Memory\n| render timechart"
+    },
+    {
+      "id": "d50556c8-0aa4-4dd0-9bb6-eddc48b784fb",
+      "name": "ASP.NET ViewState Validation Failures (Event 1316)",
+      "description": "ASP.NET logs event 1316 in the Application log when a ViewState fails validation. Bursts of these events, or events from a single client against several pages, point to forged ViewState payloads: the typical next step after the ASP.NET machineKey has been stolen, for example through NemesIIS (CVE-2026-142748) or a web.config leak. Requires the Application log of the IIS servers in the Event table (Azure Monitor Agent).",
+      "group": "iis-web-server",
+      "tactics": [
+        "InitialAccess"
+      ],
+      "relevantTechniques": [
+        "T1190"
+      ],
+      "mitreNotApplicable": null,
+      "tags": [
+        "Hunting",
+        "NemesIIS"
+      ],
+      "requiredDataConnectors": [],
+      "version": "1.0.0",
+      "added": "2026-12-14",
+      "updated": null,
+      "author": "Silvio Di Benedetto",
+      "credits": null,
+      "legacyId": null,
+      "path": "queries/iis-web-server/aspnet-viewstate-validation-failures.yaml",
+      "query": "let lookback = 30d;\nEvent\n| where TimeGenerated > ago(lookback)\n| where EventLog == \"Application\" and EventID == 1316 and Source startswith \"ASP.NET\"\n| extend ClientIP = extract(@\"Client IP:\\s*([0-9A-Fa-f\\.:]+)\", 1, RenderedDescription),\n         RequestUrl = extract(@\"Request URL:\\s*(\\S+)\", 1, RenderedDescription),\n         Reason = extract(@\"Reason:\\s*([^\\r\\n]+)\", 1, RenderedDescription)\n| summarize Events = count(), FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated),\n    Urls = make_set(RequestUrl, 20), Reasons = make_set(Reason, 10)\n    by Computer, ClientIP\n| order by Events desc"
+    },
+    {
+      "id": "5b1e80c2-d9db-4e99-8aad-ffc79b0685b4",
+      "name": "NemesIIS (CVE-2026-142748) - Exploit Requests in IIS Logs",
+      "description": "Looks for the request shape used to exploit NemesIIS (CVE-2026-142748), the pre-authentication remote code execution in IIS and ASP.NET Framework exploited at scale since December 9, 2026: paths longer than 259 characters padded with \"/.../\" segments, references to the built-in pages under C:\\Windows\\WinSxS (aspnet_webadmin), cookieless session tokens \"(X(...))\", encoded quotation marks or line separators and the \"/:\\\"\" injected-code prefix. Each request gets the list of matching signals; a request is reported when it touches WinSxS or matches at least two signals.\nThe HTTP status is shown but must not be used to rule out compromise: successful exploitation has been observed with 500 responses, and a 404 does not prove the server is patched. Hunt back to at least December 8, 2026, patched or not.",
+      "group": "iis-web-server",
+      "tactics": [
+        "InitialAccess"
+      ],
+      "relevantTechniques": [
+        "T1190"
+      ],
+      "mitreNotApplicable": null,
+      "tags": [
+        "Hunting",
+        "NemesIIS",
+        "CVE-2026-142748"
+      ],
+      "requiredDataConnectors": [],
+      "version": "1.0.0",
+      "added": "2026-12-14",
+      "updated": null,
+      "author": "Silvio Di Benedetto",
+      "credits": "Request patterns described by Unit 42, Huntress and Prophet Security (December 2026)",
+      "legacyId": null,
+      "path": "queries/iis-web-server/nemesiis-exploit-requests-in-iis-logs.yaml",
+      "query": "let lookback = 30d;\nW3CIISLog\n| where TimeGenerated > ago(lookback)\n| extend Uri = strcat(csUriStem, \"?\", csUriQuery)\n| extend Signals = set_difference(pack_array(\n    iff(Uri contains \"winsxs\", \"WinSxS path\", \"\"),\n    iff(Uri contains \"aspnet_webadmin\", \"aspnet_webadmin page\", \"\"),\n    iff(countof(Uri, \"/.../\") >= 3, \"multi-dot padding\", \"\"),\n    iff(strlen(csUriStem) > 259, \"path longer than 259 characters\", \"\"),\n    iff(Uri contains \"(X(\", \"cookieless session token\", \"\"),\n    iff(Uri matches regex @\"(?i)(%e2%80%(9c|9d|a8|a9)|%u20(1c|1d|28|29)|%u00(1c|1d|02)|%1c|%1d)\", \"encoded quote or line separator\", \"\"),\n    iff(csUriStem startswith \"/:\\\"\" or csUriStem startswith \"/:%22\", \"injected-code prefix\", \"\")),\n    dynamic([\"\"]))\n| where Uri contains \"winsxs\" or array_length(Signals) >= 2\n| extend SignalList = strcat_array(array_sort_asc(Signals), \", \")\n| summarize Requests = count(), FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated),\n    Statuses = make_set(scStatus), Signals = make_set(SignalList), Sites = make_set(sSiteName),\n    SampleUri = take_any(substring(Uri, 0, 400)), UserAgents = make_set(csUserAgent, 10)\n    by Computer, ClientIP = cIP\n| order by Requests desc"
     },
     {
       "id": "5f1a11de-9452-502a-9ba0-123d46730864",

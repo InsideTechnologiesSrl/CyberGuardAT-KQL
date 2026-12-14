@@ -70,6 +70,11 @@
     "color": "#f4a261"
   },
   {
+    "key": "iis-web-server",
+    "name": "Microsoft IIS / ASP.NET",
+    "color": "#e76f51"
+  },
+  {
     "key": "windows-security-events",
     "name": "Windows Security Events",
     "color": "#fec010"

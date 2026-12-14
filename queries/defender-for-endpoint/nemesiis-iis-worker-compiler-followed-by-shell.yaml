@@ -1,0 +1,44 @@
+id: ee2fa162-6a11-49df-8dbd-17d08a0f6c88
+name: 'NemesIIS (CVE-2026-142748) - IIS Worker Compiles Code Then Starts a Shell'
+description: |
+  NemesIIS smuggles code into the ASP.NET compiler: the IIS worker process (w3wp.exe) starts vbc.exe or csc.exe and, within a minute, the same worker starts a shell, a discovery command or a downloader. Compiling alone is normal for ASP.NET sites; the sequence compiler + shell from the same worker is the strong signal. MSBuild started by w3wp.exe has no legitimate use and is always worth a look.
+group: defender-for-endpoint
+tactics:
+  - InitialAccess
+  - Execution
+  - Discovery
+relevantTechniques:
+  - T1190
+  - T1059.003
+  - T1082
+  - T1033
+tags:
+  - Hunting
+  - NemesIIS
+  - CVE-2026-142748
+version: 1.0.0
+added: 2026-12-14
+author: Silvio Di Benedetto
+credits: Process chain described by Unit 42, Huntress and Prophet Security (December 2026)
+query: |
+  let lookback = 14d;
+  let window = 60s;
+  let compiles = DeviceProcessEvents
+  | where Timestamp > ago(lookback)
+  | where InitiatingProcessFileName =~ "w3wp.exe" and FileName in~ ("vbc.exe", "csc.exe")
+  | project DeviceId, DeviceName, CompileTime = Timestamp, WorkerPid = InitiatingProcessId, Compiler = FileName,
+      AppPool = extract(@'-ap\s+"([^"]+)"', 1, InitiatingProcessCommandLine);
+  let children = DeviceProcessEvents
+  | where Timestamp > ago(lookback)
+  | where InitiatingProcessFileName =~ "w3wp.exe"
+  | where FileName in~ ("cmd.exe", "powershell.exe", "pwsh.exe", "whoami.exe", "hostname.exe", "ipconfig.exe",
+      "systeminfo.exe", "tasklist.exe", "netstat.exe", "net.exe", "net1.exe", "route.exe", "certutil.exe", "msbuild.exe", "reg.exe")
+  | project DeviceId, ChildTime = Timestamp, WorkerPid = InitiatingProcessId, Child = tolower(FileName), ProcessCommandLine, AccountName;
+  compiles
+  | join kind=inner children on DeviceId, WorkerPid
+  | where ChildTime between (CompileTime .. (CompileTime + window))
+  | summarize FirstSeen = min(CompileTime), LastSeen = max(ChildTime), Compilers = make_set(Compiler),
+      Children = make_set(Child), Commands = make_set(ProcessCommandLine, 25)
+      by DeviceName, AppPool, AccountName
+  | extend MsBuildFromWorker = set_has_element(Children, "msbuild.exe")
+  | order by MsBuildFromWorker desc, LastSeen desc

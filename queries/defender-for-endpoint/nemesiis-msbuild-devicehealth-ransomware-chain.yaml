@@ -1,0 +1,51 @@
+id: 46308903-39f0-4953-bc1f-ef19c9cd0bac
+name: 'NemesIIS (CVE-2026-142748) - MSBuild DeviceHealth Loader and Sorry Ransomware'
+description: |
+  One ransomware chain seen after NemesIIS exploitation drops task.xml, project.xml and payload.dat in C:\ProgramData\DeviceHealth_<id>, registers a hidden SYSTEM scheduled task under \Microsoft\Windows\DeviceHealth\ and runs "MSBuild.exe /nologo /v:q /nr:false /m:1 project.xml" to load the encryptor in memory, then stops SQL Server and MySQL services and renames files to .sorry. The query reports each stage it finds: MSBuild started by w3wp.exe or on a DeviceHealth project.xml, the scheduled task, the files in the DeviceHealth folders and traffic to the command-and-control address reported by Huntress.
+group: defender-for-endpoint
+tactics:
+  - Execution
+  - Persistence
+  - Stealth
+  - Impact
+relevantTechniques:
+  - T1127.001
+  - T1053.005
+  - T1486
+tags:
+  - Hunting
+  - Ransomware
+  - NemesIIS
+  - CVE-2026-142748
+version: 1.0.0
+added: 2026-12-14
+author: Silvio Di Benedetto
+credits: Chain and indicators described by Huntress and Unit 42 (December 2026)
+query: |
+  let lookback = 30d;
+  let c2 = dynamic(["198.211.104.54"]);
+  union
+  (DeviceProcessEvents
+  | where Timestamp > ago(lookback)
+  | where FileName =~ "msbuild.exe"
+  | where InitiatingProcessFileName =~ "w3wp.exe" or ProcessCommandLine matches regex @"(?i)\\programdata\\devicehealth_[0-9a-f]+\\project\.xml"
+  | extend Signal = iff(InitiatingProcessFileName =~ "w3wp.exe", "MSBuild started by IIS worker", "MSBuild on DeviceHealth project.xml")),
+  (DeviceEvents
+  | where Timestamp > ago(lookback)
+  | where ActionType == "ScheduledTaskCreated"
+  | extend TaskName = tostring(parse_json(AdditionalFields).TaskName)
+  | where TaskName matches regex @"(?i)\\microsoft\\windows\\devicehealth\\d[0-9a-f]{10}"
+  | extend Signal = "Scheduled task under \\Microsoft\\Windows\\DeviceHealth", ProcessCommandLine = TaskName),
+  (DeviceFileEvents
+  | where Timestamp > ago(lookback)
+  | where ActionType == "FileCreated"
+  | where FolderPath matches regex @"(?i)\\programdata\\devicehealth_(marker_)?[0-9a-f]+"
+  | extend Signal = "File in C:\\ProgramData\\DeviceHealth_*"),
+  (DeviceNetworkEvents
+  | where Timestamp > ago(lookback)
+  | where RemoteIP in (c2)
+  | extend Signal = "Connection to known C2", ProcessCommandLine = InitiatingProcessCommandLine)
+  | summarize FirstSeen = min(Timestamp), LastSeen = max(Timestamp), Events = count(),
+      Details = make_set(coalesce(ProcessCommandLine, FolderPath, RemoteIP), 20)
+      by DeviceName, Signal
+  | order by FirstSeen asc

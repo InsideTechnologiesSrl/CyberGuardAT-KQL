@@ -1,0 +1,27 @@
+id: d50556c8-0aa4-4dd0-9bb6-eddc48b784fb
+name: 'ASP.NET ViewState Validation Failures (Event 1316)'
+description: |
+  ASP.NET logs event 1316 in the Application log when a ViewState fails validation. Bursts of these events, or events from a single client against several pages, point to forged ViewState payloads: the typical next step after the ASP.NET machineKey has been stolen, for example through NemesIIS (CVE-2026-142748) or a web.config leak. Requires the Application log of the IIS servers in the Event table (Azure Monitor Agent).
+group: iis-web-server
+tactics:
+  - InitialAccess
+relevantTechniques:
+  - T1190
+tags:
+  - Hunting
+  - NemesIIS
+version: 1.0.0
+added: 2026-12-14
+author: Silvio Di Benedetto
+query: |
+  let lookback = 30d;
+  Event
+  | where TimeGenerated > ago(lookback)
+  | where EventLog == "Application" and EventID == 1316 and Source startswith "ASP.NET"
+  | extend ClientIP = extract(@"Client IP:\s*([0-9A-Fa-f\.:]+)", 1, RenderedDescription),
+           RequestUrl = extract(@"Request URL:\s*(\S+)", 1, RenderedDescription),
+           Reason = extract(@"Reason:\s*([^\r\n]+)", 1, RenderedDescription)
+  | summarize Events = count(), FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated),
+      Urls = make_set(RequestUrl, 20), Reasons = make_set(Reason, 10)
+      by Computer, ClientIP
+  | order by Events desc

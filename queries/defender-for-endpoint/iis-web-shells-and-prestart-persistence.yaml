@@ -1,0 +1,36 @@
+id: e4256a36-2097-4ec0-bae9-cab4e6299862
+name: 'IIS Web Shells and ASP.NET Pre-Start Persistence'
+description: |
+  Server pages (.aspx, .ashx, .asmx, .asp, .cshtml) written by the IIS worker, a compiler, a shell or a downloader, the "_vti_<6 hex>.aspx" web shells dropped in aspnet_client, system_web, Config and App_Start after NemesIIS (CVE-2026-142748) exploitation, and changes to preStartInitList.web made by anything other than the ASP.NET runtime: one cluster listed its own DLL there so that it loads at every application pool start, without services, scheduled tasks or Run keys. Deployments made by publishing tools show up too: exclude them by process or folder after the first review.
+group: defender-for-endpoint
+tactics:
+  - Persistence
+relevantTechniques:
+  - T1505.003
+  - T1505.004
+tags:
+  - Hunting
+  - NemesIIS
+version: 1.0.0
+added: 2026-12-14
+author: Silvio Di Benedetto
+credits: Artifacts described by Huntress and Unit 42 (December 2026)
+query: |
+  let lookback = 30d;
+  let writers = dynamic(["w3wp.exe", "cmd.exe", "powershell.exe", "pwsh.exe", "vbc.exe", "csc.exe", "certutil.exe", "msbuild.exe"]);
+  let runtime = dynamic(["w3wp.exe", "csc.exe", "vbc.exe", "aspnet_compiler.exe"]);
+  DeviceFileEvents
+  | where Timestamp > ago(lookback)
+  | where ActionType in ("FileCreated", "FileModified", "FileRenamed")
+  | extend Signal = case(
+      FileName matches regex @"(?i)^_vti_[0-9a-f]{6}\.aspx$", "_vti_ web shell name",
+      FileName =~ "preStartInitList.web" and not(InitiatingProcessFileName in~ (runtime)), "preStartInitList.web changed outside ASP.NET",
+      FileName matches regex @"(?i)\.(aspx|ashx|asmx|asp|cshtml)$" and InitiatingProcessFileName in~ (writers)
+          and not(FolderPath has "Temporary ASP.NET Files"), "server page written by worker, shell or compiler",
+      "")
+  | where isnotempty(Signal)
+  // PowerShell PackageManagement writes random .asp files in its temp folders: not web content
+  | where not(FolderPath has @"\Microsoft.PackageManagement\")
+  | project Timestamp, DeviceName, Signal, FolderPath, SHA256, InitiatingProcessFileName,
+      InitiatingProcessCommandLine, InitiatingProcessAccountName
+  | order by Timestamp desc
