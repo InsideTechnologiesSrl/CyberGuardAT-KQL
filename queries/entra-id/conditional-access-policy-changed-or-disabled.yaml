@@ -1,0 +1,36 @@
+id: 371a1133-6ab3-490f-9da2-44c4e13e9672
+name: 'Conditional Access Policy Created, Changed, Disabled or Deleted'
+description: |
+  Changes to Conditional Access policies with who made them and the resulting state. A policy deleted, switched off or moved to report-only, or a new exclusion, can silently remove MFA or device requirements for everyone: attackers with an administrative role do it to keep access, and so do well-meaning administrators troubleshooting. Changes outside change windows or by unexpected accounts deserve a look.
+group: entra-id
+tactics:
+  - DefenseImpairment
+  - Persistence
+relevantTechniques:
+  - T1556.009
+tags:
+  - Hunting
+  - Authentication
+version: 1.0.0
+added: 2026-12-14
+author: Silvio Di Benedetto
+query: |
+  let lookback = 30d;
+  AuditLogs
+  | where TimeGenerated > ago(lookback)
+  | where OperationName in ("Add conditional access policy", "Update conditional access policy", "Delete conditional access policy")
+  | extend Policy = tostring(TargetResources[0].displayName),
+      Actor = coalesce(tostring(InitiatedBy.user.userPrincipalName), tostring(InitiatedBy.app.displayName)),
+      ActorIP = tostring(InitiatedBy.user.ipAddress),
+      NewValue = tostring(TargetResources[0].modifiedProperties[0].newValue),
+      OldValue = tostring(TargetResources[0].modifiedProperties[0].oldValue)
+  | extend NewState = extract(@'"state"\s*:\s*"(\w+)"', 1, NewValue), OldState = extract(@'"state"\s*:\s*"(\w+)"', 1, OldValue)
+  | extend Risk = case(
+      OperationName == "Delete conditional access policy", "deleted",
+      NewState == "disabled" and OldState != "disabled", "disabled",
+      NewState == "enabledForReportingButNotEnforced" and OldState == "enabled", "moved to report-only",
+      NewValue has "exclude" and NewValue != OldValue, "changed (check exclusions)",
+      OperationName == "Add conditional access policy", "created",
+      "changed")
+  | project TimeGenerated, Policy, Risk, OldState, NewState, Actor, ActorIP, OperationName
+  | order by TimeGenerated desc

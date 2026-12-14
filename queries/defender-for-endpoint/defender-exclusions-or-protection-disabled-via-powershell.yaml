@@ -1,0 +1,33 @@
+id: c5ccdeae-a33f-47e6-bbdf-28d25182007d
+name: 'Defender Exclusions Added or Protection Disabled via PowerShell'
+description: |
+  Set-MpPreference or Add-MpPreference used to add exclusions (path, process, extension, IP) or to switch off protection features (real-time, behaviour, IOAV, script scanning, cloud protection, sample submission). Attackers exclude their own folders before dropping tools, as seen after NemesIIS (CVE-2026-142748) exploitation, and ransomware operators switch protection off before encrypting. Exclusion changes made directly in the registry are covered by the registry query; this one covers the PowerShell route, including MpCmdRun.
+group: defender-for-endpoint
+tactics:
+  - DefenseImpairment
+relevantTechniques:
+  - T1685
+tags:
+  - Hunting
+  - Ransomware
+version: 1.0.0
+added: 2026-12-14
+author: Silvio Di Benedetto
+query: |
+  let lookback = 30d;
+  DeviceProcessEvents
+  | where Timestamp > ago(lookback)
+  | where (FileName in~ ("powershell.exe", "pwsh.exe", "powershell_ise.exe") and ProcessCommandLine has_any ("Set-MpPreference", "Add-MpPreference"))
+      or (FileName =~ "MpCmdRun.exe" and ProcessCommandLine has_any ("-RemoveDefinitions", "-DisableService"))
+  | extend Change = case(
+      ProcessCommandLine has_any ("-ExclusionPath", "-ExclusionProcess", "-ExclusionExtension", "-ExclusionIpAddress"), "exclusion added",
+      ProcessCommandLine has_any ("-DisableRealtimeMonitoring", "-DisableBehaviorMonitoring", "-DisableIOAVProtection",
+          "-DisableScriptScanning", "-DisableBlockAtFirstSeen", "-DisableIntrusionPreventionSystem", "-MAPSReporting 0",
+          "-SubmitSamplesConsent 2", "-EnableControlledFolderAccess Disabled", "-PUAProtection 0"), "protection disabled",
+      FileName =~ "MpCmdRun.exe", "definitions removed or service disabled",
+      "other preference change")
+  | where Change != "other preference change"
+  | extend Exclusion = extract(@"(?i)-Exclusion\w+\s+([^\s;]+)", 1, ProcessCommandLine)
+  | project Timestamp, DeviceName, Change, Exclusion, AccountName, ProcessCommandLine,
+      InitiatingProcessFileName, InitiatingProcessParentFileName
+  | order by Timestamp desc

@@ -1,0 +1,39 @@
+id: be2a7205-2f70-441c-94ec-796babcb8c24
+name: 'OAuth Consent Granted to High-Risk Permissions (Illicit Consent)'
+description: |
+  Consents to applications that grant mail, files, contacts, directory or offline access. In an illicit consent attack the user approves a malicious multi-tenant app and the attacker reads mailbox and files through its tokens, without the password and surviving password resets. User consents (IsAdminConsent = false) to apps never seen before are the riskiest. Revoke the grant and remove the service principal if the app is not known; restrict user consent to verified publishers and low-risk permissions.
+group: entra-id
+tactics:
+  - CredentialAccess
+  - LateralMovement
+relevantTechniques:
+  - T1528
+  - T1550.001
+tags:
+  - Hunting
+  - Phishing
+version: 1.0.0
+added: 2026-12-14
+author: Silvio Di Benedetto
+query: |
+  let lookback = 30d;
+  let riskyScopes = dynamic(["Mail.Read", "Mail.ReadWrite", "Mail.Send", "MailboxSettings.ReadWrite", "Files.Read.All", "Files.ReadWrite.All",
+      "Sites.Read.All", "Sites.ReadWrite.All", "Contacts.Read", "Notes.Read.All", "Directory.Read.All", "Directory.ReadWrite.All",
+      "User.Read.All", "offline_access", "full_access_as_user", "EWS.AccessAsUser.All", "IMAP.AccessAsUser.All", "Chat.Read", "ChannelMessage.Read.All"]);
+  AuditLogs
+  | where TimeGenerated > ago(lookback)
+  | where OperationName == "Consent to application" and Result =~ "success"
+  | extend AppName = tostring(TargetResources[0].displayName), AppId = tostring(TargetResources[0].id),
+      Actor = coalesce(tostring(InitiatedBy.user.userPrincipalName), tostring(InitiatedBy.app.displayName)),
+      ActorIP = tostring(InitiatedBy.user.ipAddress)
+  | mv-expand Prop = TargetResources[0].modifiedProperties
+  | extend PropName = tostring(Prop.displayName), PropValue = tostring(Prop.newValue)
+  | summarize Permissions = take_anyif(PropValue, PropName == "ConsentAction.Permissions"),
+      IsAdminConsent = take_anyif(PropValue, PropName == "ConsentContext.IsAdminConsent")
+      by TimeGenerated, CorrelationId, AppName, AppId, Actor, ActorIP
+  | extend Scopes = extract_all(@"([A-Za-z]+\.[A-Za-z\.]+|offline_access|full_access_as_user)", Permissions)
+  | extend RiskyScopes = set_intersect(Scopes, riskyScopes)
+  | where array_length(RiskyScopes) > 0
+  | extend IsAdminConsent = IsAdminConsent has "True"
+  | project TimeGenerated, AppName, AppId, Actor, ActorIP, IsAdminConsent, RiskyScopes, Permissions
+  | order by IsAdminConsent asc, TimeGenerated desc

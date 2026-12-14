@@ -1,0 +1,29 @@
+id: fe7e6f78-2a8a-4e53-b29e-238d17b70cdf
+name: 'Users Still Using SMS or Voice for MFA (Retirement on February 1, 2027)'
+description: |
+  Users who completed sign-in with a text message or a phone call in the period, with how often and when they last did it. Microsoft retires Microsoft-provided SMS and voice authentication from February 1, 2027 (July 1, 2027 for Global Administrators and external users): after that date users whose only method is SMS or voice are forced to register a passkey during sign-in. Move these users to passkeys or Microsoft Authenticator first; UsedOtherMethods = false marks the ones at highest risk of being blocked. See https://learn.microsoft.com/entra/identity/authentication/concept-sms-voice-retirement
+group: entra-id
+mitreNotApplicable: Authentication method hygiene and migration planning, not a detection of attacker activity
+tags:
+  - Investigation
+  - Authentication
+version: 1.0.0
+added: 2026-12-14
+author: Silvio Di Benedetto
+query: |
+  let lookback = 30d;
+  let phoneMethods = dynamic(["Text message", "Phone call", "SMS Sign-in", "Phone call approval (Authentication phone)",
+      "Phone call approval (Alternate phone)", "Phone call approval (Office phone)"]);
+  SigninLogs
+  | where TimeGenerated > ago(lookback)
+  | where ResultType == 0
+  | mv-expand Detail = todynamic(AuthenticationDetails)
+  | extend Method = tostring(Detail.authenticationMethod), Succeeded = tostring(Detail.succeeded) =~ "true"
+  | where Succeeded and isnotempty(Method) and Method !in ("Previously satisfied", "Password")
+  | summarize PhoneSignIns = countif(Method in (phoneMethods)), OtherSignIns = countif(Method !in (phoneMethods)),
+      PhoneMethods = make_set_if(Method, Method in (phoneMethods)), LastPhoneUse = maxif(TimeGenerated, Method in (phoneMethods)),
+      Apps = make_set_if(AppDisplayName, Method in (phoneMethods), 10)
+      by UserPrincipalName, UserType
+  | where PhoneSignIns > 0
+  | extend UsedOtherMethods = OtherSignIns > 0
+  | order by UsedOtherMethods asc, PhoneSignIns desc

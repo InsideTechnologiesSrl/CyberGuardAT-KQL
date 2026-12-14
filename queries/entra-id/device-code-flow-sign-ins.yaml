@@ -1,0 +1,33 @@
+id: c5284c12-5459-427d-9b14-c6c2d89b08c4
+name: 'Device Code Flow Sign-ins (Device Code Phishing)'
+description: |
+  Sign-ins that used the OAuth device code flow. Device code phishing sends the victim a legitimate Microsoft page where they type a code: the attacker receives the tokens, with MFA already satisfied. Few users have a real reason to use this flow (TVs, meeting room devices, CLI tools): users who never used it before in the baseline, sign-ins from several countries and successful sign-ins to Office apps deserve a look. Block the flow with a Conditional Access authentication-flows policy where it is not needed.
+group: entra-id
+tactics:
+  - InitialAccess
+  - CredentialAccess
+relevantTechniques:
+  - T1566.002
+  - T1528
+tags:
+  - Hunting
+  - Phishing
+version: 1.0.0
+added: 2026-12-14
+author: Silvio Di Benedetto
+query: |
+  let lookback = 14d;
+  let baseline = 90d;
+  let knownUsers = SigninLogs
+  | where TimeGenerated between (ago(baseline) .. ago(lookback))
+  | where AuthenticationProtocol == "deviceCode"
+  | distinct UserPrincipalName;
+  SigninLogs
+  | where TimeGenerated > ago(lookback)
+  | where AuthenticationProtocol == "deviceCode"
+  | summarize SignIns = count(), Successful = countif(ResultType == 0), FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated),
+      Apps = make_set(AppDisplayName, 10), IPs = make_set(IPAddress, 10), Countries = make_set(tostring(LocationDetails.countryOrRegion), 10),
+      UserAgents = make_set(UserAgent, 5)
+      by UserPrincipalName
+  | extend NewToDeviceCode = UserPrincipalName !in (knownUsers), CountryCount = array_length(Countries)
+  | order by NewToDeviceCode desc, CountryCount desc, Successful desc

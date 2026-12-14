@@ -1,0 +1,36 @@
+id: a26869cc-9659-4a7d-bdfe-ac907ac11849
+name: 'Cryptocurrency Miner Execution and Mining Pool Connections'
+description: |
+  XMRig and similar miners started on servers and workstations, recognised by their command line (stratum URLs, --donate-level, RandomX, wallet and pool arguments) and by connections to public mining pools. Miners are often the first payload on a compromised server, NemesIIS included, and point to an access that could be resold for something worse: find out how the miner arrived, not only remove it.
+group: defender-for-endpoint
+tactics:
+  - Impact
+relevantTechniques:
+  - T1496.001
+tags:
+  - Hunting
+  - Malware
+version: 1.0.0
+added: 2026-12-14
+author: Silvio Di Benedetto
+query: |
+  let lookback = 30d;
+  let pools = dynamic(["moneroocean", "supportxmr", "nanopool", "2miners", "nicehash", "minexmr", "hashvault", "herominers",
+      "f2pool", "c3pool", "unmineable", "xmrpool", "minergate"]);
+  let browsers = dynamic(["chrome.exe", "msedge.exe", "firefox.exe", "iexplore.exe", "brave.exe", "opera.exe"]);
+  union
+  (DeviceProcessEvents
+  | where Timestamp > ago(lookback)
+  | where ProcessCommandLine has_any ("stratum+tcp", "stratum+ssl", "stratum2+tcp", "--donate-level", "--randomx", "-a rx/0", "--coin monero", "--cpu-max-threads-hint")
+      or FileName =~ "xmrig.exe" or ProcessVersionInfoOriginalFileName =~ "xmrig.exe" or ProcessVersionInfoProductName =~ "XMRig"
+      or ProcessCommandLine has_any (pools)
+  | extend Signal = "Miner process", Detail = ProcessCommandLine, Process = FileName, Account = AccountName),
+  (DeviceNetworkEvents
+  | where Timestamp > ago(lookback)
+  | where RemoteUrl has_any (pools) and not(InitiatingProcessFileName in~ (browsers))
+  | extend Signal = "Connection to mining pool", Detail = strcat(RemoteUrl, ":", RemotePort), Process = InitiatingProcessFileName,
+      Account = InitiatingProcessAccountName)
+  | summarize FirstSeen = min(Timestamp), LastSeen = max(Timestamp), Events = count(), Details = make_set(Detail, 10),
+      Processes = make_set(Process), Accounts = make_set(Account)
+      by DeviceName, Signal
+  | order by LastSeen desc

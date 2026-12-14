@@ -1,0 +1,37 @@
+id: e534520b-92e2-4c76-a9c1-6e91bb682025
+name: 'Break-Glass Account Sign-ins and Changes'
+description: |
+  Every sign-in, successful or not, of the emergency access (break-glass) accounts and every change made to them: password resets, authentication methods, roles, Conditional Access exclusions. These accounts must stay unused outside real emergencies, so any row is worth an explanation. Put your accounts in breakGlassAccounts; if the list is empty the query falls back to accounts whose name contains "breakglass", "break-glass" or "emergency".
+group: entra-id
+tactics:
+  - InitialAccess
+  - Persistence
+  - PrivilegeEscalation
+relevantTechniques:
+  - T1078.004
+  - T1098.003
+tags:
+  - Hunting
+  - Authentication
+version: 1.0.0
+added: 2026-12-14
+author: Silvio Di Benedetto
+query: |
+  let lookback = 30d;
+  let breakGlassAccounts = dynamic([]); // e.g. dynamic(["bg-admin1@contoso.onmicrosoft.com", "bg-admin2@contoso.onmicrosoft.com"])
+  let isBreakGlass = (upn: string) { iff(array_length(breakGlassAccounts) > 0, set_has_element(breakGlassAccounts, tolower(upn)),
+      tolower(upn) has_any ("breakglass", "break-glass", "emergency")) };
+  union
+  (SigninLogs
+  | where TimeGenerated > ago(lookback)
+  | where isBreakGlass(UserPrincipalName)
+  | project TimeGenerated, Account = UserPrincipalName, Activity = iff(ResultType == 0, "Sign-in succeeded", strcat("Sign-in failed (", ResultType, ")")),
+      Detail = strcat(AppDisplayName, " from ", IPAddress, " ", tostring(LocationDetails.countryOrRegion)), Actor = UserPrincipalName),
+  (AuditLogs
+  | where TimeGenerated > ago(lookback)
+  | mv-expand Target = TargetResources
+  | extend Account = tostring(Target.userPrincipalName)
+  | where isnotempty(Account) and isBreakGlass(Account)
+  | project TimeGenerated, Account, Activity = OperationName, Detail = Result,
+      Actor = coalesce(tostring(InitiatedBy.user.userPrincipalName), tostring(InitiatedBy.app.displayName)))
+  | order by TimeGenerated desc

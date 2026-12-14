@@ -1,0 +1,35 @@
+id: c14217ae-96fd-4430-ad92-6bd650e977f9
+name: 'Shadow Copies Deleted or System Recovery Disabled'
+description: |
+  Commands that remove the ways back before encryption: shadow copies deleted with vssadmin, wmic, diskshadow or PowerShell (Win32_ShadowCopy), shadow storage shrunk to delete them, Windows Server Backup catalogue or backups deleted with wbadmin, recovery and boot repair turned off with bcdedit or reagentc. Almost every ransomware family runs at least one of these minutes before encrypting: treat a hit as an emergency, isolate the device and check the backups.
+group: defender-for-endpoint
+tactics:
+  - Impact
+relevantTechniques:
+  - T1490
+tags:
+  - Hunting
+  - Ransomware
+version: 1.0.0
+added: 2026-12-14
+author: Silvio Di Benedetto
+query: |
+  let lookback = 30d;
+  DeviceProcessEvents
+  | where Timestamp > ago(lookback)
+  | extend Cmd = tolower(ProcessCommandLine)
+  | extend Action = case(
+      FileName =~ "vssadmin.exe" and Cmd has "delete" and Cmd has "shadows", "vssadmin delete shadows",
+      FileName =~ "vssadmin.exe" and Cmd has "resize" and Cmd has "shadowstorage", "vssadmin resize shadowstorage",
+      FileName =~ "wmic.exe" and Cmd has "shadowcopy" and Cmd has "delete", "wmic shadowcopy delete",
+      FileName =~ "diskshadow.exe" and Cmd has "delete", "diskshadow delete",
+      FileName in~ ("powershell.exe", "pwsh.exe") and Cmd has "win32_shadowcopy" and Cmd has_any ("delete", "remove-"), "PowerShell Win32_ShadowCopy delete",
+      FileName =~ "wbadmin.exe" and Cmd has "delete" and Cmd has_any ("catalog", "systemstatebackup", "backup"), "wbadmin delete",
+      FileName =~ "bcdedit.exe" and Cmd has "recoveryenabled" and Cmd has "no", "bcdedit recovery disabled",
+      FileName =~ "bcdedit.exe" and Cmd has "bootstatuspolicy" and Cmd has "ignoreallfailures", "bcdedit ignore boot failures",
+      FileName =~ "reagentc.exe" and Cmd has "/disable", "Windows RE disabled",
+      "")
+  | where isnotempty(Action)
+  | project Timestamp, DeviceName, Action, AccountName, ProcessCommandLine,
+      InitiatingProcessFileName, InitiatingProcessCommandLine, InitiatingProcessParentFileName
+  | order by Timestamp desc

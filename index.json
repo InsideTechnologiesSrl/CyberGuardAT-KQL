@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "attackVersion": "20.1",
-  "count": 191,
+  "count": 203,
   "groups": [
     {
       "key": "entra-id",
@@ -1572,6 +1572,84 @@
       "query": "DeviceFileEvents\n| where ActionType == \"FileRead\"\n| where FolderPath has @\"C:\\Users\\\"\n| extend PathOwner = tostring(split(FolderPath, @\"\\\")[2])\n| extend AccountName = InitiatingProcessAccountName\n| where PathOwner != AccountName\n| where PathOwner !in~ (\"Public\", \"Default\", \"All Users\")\n| project Timestamp, DeviceName, AccountName, PathOwner, FileName, FolderPath, InitiatingProcessFileName\n| order by Timestamp desc"
     },
     {
+      "id": "a26869cc-9659-4a7d-bdfe-ac907ac11849",
+      "name": "Cryptocurrency Miner Execution and Mining Pool Connections",
+      "description": "XMRig and similar miners started on servers and workstations, recognised by their command line (stratum URLs, --donate-level, RandomX, wallet and pool arguments) and by connections to public mining pools. Miners are often the first payload on a compromised server, NemesIIS included, and point to an access that could be resold for something worse: find out how the miner arrived, not only remove it.",
+      "group": "defender-for-endpoint",
+      "tactics": [
+        "Impact"
+      ],
+      "relevantTechniques": [
+        "T1496.001"
+      ],
+      "mitreNotApplicable": null,
+      "tags": [
+        "Hunting",
+        "Malware"
+      ],
+      "requiredDataConnectors": [],
+      "version": "1.0.0",
+      "added": "2026-12-14",
+      "updated": null,
+      "author": "Silvio Di Benedetto",
+      "credits": null,
+      "legacyId": null,
+      "path": "queries/defender-for-endpoint/cryptocurrency-miner-execution.yaml",
+      "query": "let lookback = 30d;\nlet pools = dynamic([\"moneroocean\", \"supportxmr\", \"nanopool\", \"2miners\", \"nicehash\", \"minexmr\", \"hashvault\", \"herominers\",\n    \"f2pool\", \"c3pool\", \"unmineable\", \"xmrpool\", \"minergate\"]);\nlet browsers = dynamic([\"chrome.exe\", \"msedge.exe\", \"firefox.exe\", \"iexplore.exe\", \"brave.exe\", \"opera.exe\"]);\nunion\n(DeviceProcessEvents\n| where Timestamp > ago(lookback)\n| where ProcessCommandLine has_any (\"stratum+tcp\", \"stratum+ssl\", \"stratum2+tcp\", \"--donate-level\", \"--randomx\", \"-a rx/0\", \"--coin monero\", \"--cpu-max-threads-hint\")\n    or FileName =~ \"xmrig.exe\" or ProcessVersionInfoOriginalFileName =~ \"xmrig.exe\" or ProcessVersionInfoProductName =~ \"XMRig\"\n    or ProcessCommandLine has_any (pools)\n| extend Signal = \"Miner process\", Detail = ProcessCommandLine, Process = FileName, Account = AccountName),\n(DeviceNetworkEvents\n| where Timestamp > ago(lookback)\n| where RemoteUrl has_any (pools) and not(InitiatingProcessFileName in~ (browsers))\n| extend Signal = \"Connection to mining pool\", Detail = strcat(RemoteUrl, \":\", RemotePort), Process = InitiatingProcessFileName,\n    Account = InitiatingProcessAccountName)\n| summarize FirstSeen = min(Timestamp), LastSeen = max(Timestamp), Events = count(), Details = make_set(Detail, 10),\n    Processes = make_set(Process), Accounts = make_set(Account)\n    by DeviceName, Signal\n| order by LastSeen desc"
+    },
+    {
+      "id": "f65cbf77-e6aa-41e4-ae00-ced39dbe43a0",
+      "name": "Database and Backup Services Stopped in Bulk",
+      "description": "Before encrypting, ransomware stops databases and backup software so that their files are not locked and cannot be restored: SQL Server, MySQL, PostgreSQL, Oracle, Exchange, Veeam, Backup Exec, Acronis, the Volume Shadow Copy and Windows Server Backup services. The query groups stop, disable and delete commands per device and 10-minute window and reports windows touching at least three services, or any stop launched by an IIS worker, a database or a script host. Planned maintenance shows up too: check who ran it.",
+      "group": "defender-for-endpoint",
+      "tactics": [
+        "Impact"
+      ],
+      "relevantTechniques": [
+        "T1489"
+      ],
+      "mitreNotApplicable": null,
+      "tags": [
+        "Hunting",
+        "Ransomware"
+      ],
+      "requiredDataConnectors": [],
+      "version": "1.0.0",
+      "added": "2026-12-14",
+      "updated": null,
+      "author": "Silvio Di Benedetto",
+      "credits": null,
+      "legacyId": null,
+      "path": "queries/defender-for-endpoint/database-and-backup-services-stopped-in-bulk.yaml",
+      "query": "let lookback = 30d;\nlet services = dynamic([\"mssql\", \"sqlagent\", \"sqlwriter\", \"sqlbrowser\", \"sqlserveragent\", \"mysql\", \"postgresql\", \"oracle\",\n    \"msexchange\", \"veeam\", \"backupexec\", \"bedbg\", \"acronis\", \"vss\", \"wbengine\", \"sql$\", \"msdtc\"]);\nlet suspiciousParents = dynamic([\"w3wp.exe\", \"sqlservr.exe\", \"wscript.exe\", \"cscript.exe\", \"mshta.exe\", \"rundll32.exe\", \"msbuild.exe\"]);\nDeviceProcessEvents\n| where Timestamp > ago(lookback)\n| where FileName in~ (\"net.exe\", \"net1.exe\", \"sc.exe\", \"wmic.exe\", \"taskkill.exe\", \"powershell.exe\", \"pwsh.exe\")\n| extend Cmd = tolower(ProcessCommandLine)\n| where Cmd has_any (\"stop\", \"stopservice\", \"disabled\", \"delete\", \"stop-service\", \"set-service\", \"/im\")\n| where Cmd has_any (services)\n| extend Service = coalesce(extract(@\"(?i)(?:stop|delete|config)\\s+\"\"?([\\w\\$\\-\\.]+)\", 1, ProcessCommandLine),\n    extract(@\"(?i)name\\s*(?:like|=)\\s*'([^']+)'\", 1, ProcessCommandLine),\n    extract(@\"(?i)-name\\s+\"\"?([\\w\\$\\-\\.\\*]+)\", 1, ProcessCommandLine), ProcessCommandLine)\n| summarize Services = make_set(tolower(Service), 30), Commands = make_set(ProcessCommandLine, 30),\n    Accounts = make_set(AccountName), Parents = make_set(tolower(InitiatingProcessFileName)), FirstSeen = min(Timestamp)\n    by DeviceName, Window = bin(Timestamp, 10m)\n| extend ServiceCount = array_length(Services), FromSuspiciousParent = array_length(set_intersect(Parents, suspiciousParents)) > 0\n| where ServiceCount >= 3 or FromSuspiciousParent\n| order by FirstSeen desc"
+    },
+    {
+      "id": "c5ccdeae-a33f-47e6-bbdf-28d25182007d",
+      "name": "Defender Exclusions Added or Protection Disabled via PowerShell",
+      "description": "Set-MpPreference or Add-MpPreference used to add exclusions (path, process, extension, IP) or to switch off protection features (real-time, behaviour, IOAV, script scanning, cloud protection, sample submission). Attackers exclude their own folders before dropping tools, as seen after NemesIIS (CVE-2026-142748) exploitation, and ransomware operators switch protection off before encrypting. Exclusion changes made directly in the registry are covered by the registry query; this one covers the PowerShell route, including MpCmdRun.",
+      "group": "defender-for-endpoint",
+      "tactics": [
+        "DefenseImpairment"
+      ],
+      "relevantTechniques": [
+        "T1685"
+      ],
+      "mitreNotApplicable": null,
+      "tags": [
+        "Hunting",
+        "Ransomware"
+      ],
+      "requiredDataConnectors": [],
+      "version": "1.0.0",
+      "added": "2026-12-14",
+      "updated": null,
+      "author": "Silvio Di Benedetto",
+      "credits": null,
+      "legacyId": null,
+      "path": "queries/defender-for-endpoint/defender-exclusions-or-protection-disabled-via-powershell.yaml",
+      "query": "let lookback = 30d;\nDeviceProcessEvents\n| where Timestamp > ago(lookback)\n| where (FileName in~ (\"powershell.exe\", \"pwsh.exe\", \"powershell_ise.exe\") and ProcessCommandLine has_any (\"Set-MpPreference\", \"Add-MpPreference\"))\n    or (FileName =~ \"MpCmdRun.exe\" and ProcessCommandLine has_any (\"-RemoveDefinitions\", \"-DisableService\"))\n| extend Change = case(\n    ProcessCommandLine has_any (\"-ExclusionPath\", \"-ExclusionProcess\", \"-ExclusionExtension\", \"-ExclusionIpAddress\"), \"exclusion added\",\n    ProcessCommandLine has_any (\"-DisableRealtimeMonitoring\", \"-DisableBehaviorMonitoring\", \"-DisableIOAVProtection\",\n        \"-DisableScriptScanning\", \"-DisableBlockAtFirstSeen\", \"-DisableIntrusionPreventionSystem\", \"-MAPSReporting 0\",\n        \"-SubmitSamplesConsent 2\", \"-EnableControlledFolderAccess Disabled\", \"-PUAProtection 0\"), \"protection disabled\",\n    FileName =~ \"MpCmdRun.exe\", \"definitions removed or service disabled\",\n    \"other preference change\")\n| where Change != \"other preference change\"\n| extend Exclusion = extract(@\"(?i)-Exclusion\\w+\\s+([^\\s;]+)\", 1, ProcessCommandLine)\n| project Timestamp, DeviceName, Change, Exclusion, AccountName, ProcessCommandLine,\n    InitiatingProcessFileName, InitiatingProcessParentFileName\n| order by Timestamp desc"
+    },
+    {
       "id": "39706484-2071-581f-af1c-128ba1d25422",
       "name": "Double-Extension Files Downloaded by Browser",
       "description": "Flags browser-downloaded files matching a double-extension pattern (e.g. invoice.pdf.exe) — a social engineering technique to disguise executables as harmless documents.",
@@ -1731,6 +1809,27 @@
       "legacyId": "mde-13",
       "path": "queries/defender-for-endpoint/interactive-logons-outside-working-hours.yaml",
       "query": "DeviceLogonEvents\n| where LogonType in (\"Interactive\", \"RemoteInteractive\")\n| where ActionType == \"LogonSuccess\"\n| where hourofday(Timestamp) !between (7 .. 19)\n    or dayofweek(Timestamp) in (0d, 6d) // Sunday, Saturday\n| summarize LogonCount = count() by DeviceName, AccountName, bin(Timestamp, 1h)\n| where LogonCount >= 1\n| order by Timestamp desc"
+    },
+    {
+      "id": "61628c4a-7372-484f-a339-1573c6f0bf2f",
+      "name": "Internet-Facing Devices with Exploitable High and Critical CVEs",
+      "description": "Devices that Defender for Endpoint marks as internet-facing and that carry high or critical vulnerabilities with a public exploit, ordered by the highest CVSS score. These are the first servers attackers reach after a new flaw is published (NemesIIS, Exchange, VPN and file transfer appliances): patch them first. The query does not depend on a specific CVE, so it also covers the next one.",
+      "group": "defender-for-endpoint",
+      "tactics": [],
+      "relevantTechniques": [],
+      "mitreNotApplicable": "Exposure assessment from vulnerability management data, not a detection of attacker activity",
+      "tags": [
+        "Investigation"
+      ],
+      "requiredDataConnectors": [],
+      "version": "1.0.0",
+      "added": "2026-12-14",
+      "updated": null,
+      "author": "Silvio Di Benedetto",
+      "credits": null,
+      "legacyId": null,
+      "path": "queries/defender-for-endpoint/internet-facing-devices-with-exploitable-critical-cves.yaml",
+      "query": "let facing = DeviceInfo\n| where Timestamp > ago(7d)\n| summarize arg_max(Timestamp, IsInternetFacing, OSPlatform, PublicIP) by DeviceId, DeviceName\n| where IsInternetFacing == true\n| project DeviceId, DeviceName, OSPlatform, PublicIP;\nlet exploitable = DeviceTvmSoftwareVulnerabilitiesKB\n| where IsExploitAvailable == true\n| project CveId, CvssScore, PublishedDate;\nDeviceTvmSoftwareVulnerabilities\n| where VulnerabilitySeverityLevel in (\"Critical\", \"High\")\n| join kind=inner exploitable on CveId\n| join kind=inner facing on DeviceId\n| summarize MaxCvss = max(CvssScore), Cves = make_set(CveId, 50), CveCount = dcount(CveId),\n    Software = make_set(strcat(SoftwareName, \" \", SoftwareVersion), 20),\n    RecommendedUpdates = make_set(RecommendedSecurityUpdate, 20)\n    by DeviceName, OSPlatform, PublicIP\n| order by MaxCvss desc, CveCount desc"
     },
     {
       "id": "8bc76d6a-c4d9-513f-8ff9-15bac84590da",
@@ -2120,6 +2219,34 @@
       "query": "DeviceProcessEvents\n| where InitiatingProcessFileName in~ (\"winword.exe\", \"excel.exe\", \"outlook.exe\", \"mspub.exe\")\n| where FileName in~ (\"cmd.exe\", \"powershell.exe\", \"wscript.exe\", \"cscript.exe\", \"mshta.exe\", \"regsvr32.exe\", \"rundll32.exe\")\n| project Timestamp, DeviceName, AccountName, InitiatingProcessFileName, FileName, ProcessCommandLine\n| order by Timestamp desc"
     },
     {
+      "id": "2100b062-54f6-4c3e-a035-215ed4f93dc0",
+      "name": "Potato Privilege Escalation Tools (GodPotato, PrintSpoofer and Similar)",
+      "description": "The \"Potato\" family abuses the SeImpersonatePrivilege held by service accounts (IIS application pools, SQL Server) to become SYSTEM: GodPotato, EfsPotato, PrintSpoofer, JuicyPotato, SweetPotato, RoguePotato and their variants. They are the usual second step after a web or database compromise, NemesIIS included. The query matches tool names in the file name, original file name or command line, and the named pipes they create (\"\\pipe\\<name>\\pipe\\spoolss\", \"epmapper\", \"srvsvc\").",
+      "group": "defender-for-endpoint",
+      "tactics": [
+        "PrivilegeEscalation",
+        "Stealth"
+      ],
+      "relevantTechniques": [
+        "T1134.001",
+        "T1068"
+      ],
+      "mitreNotApplicable": null,
+      "tags": [
+        "Hunting",
+        "Malware"
+      ],
+      "requiredDataConnectors": [],
+      "version": "1.0.0",
+      "added": "2026-12-14",
+      "updated": null,
+      "author": "Silvio Di Benedetto",
+      "credits": null,
+      "legacyId": null,
+      "path": "queries/defender-for-endpoint/potato-privilege-escalation-tools.yaml",
+      "query": "let lookback = 30d;\nlet tools = dynamic([\"godpotato\", \"efspotato\", \"printspoofer\", \"juicypotato\", \"sweetpotato\", \"roguepotato\", \"badpotato\",\n    \"localpotato\", \"coercedpotato\", \"genericpotato\", \"potatoes\", \"jumpingpotato\"]);\nunion isfuzzy=true\n(DeviceProcessEvents\n| where Timestamp > ago(lookback)\n| where tolower(FileName) has_any (tools) or tolower(ProcessVersionInfoOriginalFileName) has_any (tools)\n    or tolower(ProcessCommandLine) has_any (tools)\n| extend Signal = \"Potato tool executed\", Detail = ProcessCommandLine),\n(DeviceEvents\n| where Timestamp > ago(lookback)\n| where ActionType == \"NamedPipeEvent\"\n| extend PipeName = tostring(parse_json(AdditionalFields).PipeName)\n| where PipeName matches regex @\"(?i)\\\\pipe\\\\[^\\\\]+\\\\pipe\\\\(spoolss|epmapper|srvsvc)\"\n| extend Signal = \"Potato-style named pipe\", Detail = PipeName)\n| project Timestamp, DeviceName, Signal, Detail, AccountName, InitiatingProcessFileName,\n    InitiatingProcessCommandLine, InitiatingProcessAccountName\n| order by Timestamp desc"
+    },
+    {
       "id": "419d1be7-8825-5fe3-9e8c-800371f3e862",
       "name": "PowerShell — Suspicious encoded commands",
       "description": "Detects PowerShell executions using the -EncodedCommand flag or equivalent abbreviations, commonly used to obfuscate malicious payloads and bypass keyword-based detection rules.",
@@ -2413,6 +2540,32 @@
       "legacyId": "file-3",
       "path": "queries/defender-for-endpoint/scripts-written-to-disk-by-non-editor-processes.yaml",
       "query": "DeviceFileEvents\n| where ActionType == \"FileCreated\"\n| where FileName endswith \".ps1\" or FileName endswith \".bat\"\n    or FileName endswith \".vbs\" or FileName endswith \".js\"\n| where InitiatingProcessFileName !in~ (\"code.exe\", \"notepad.exe\", \"notepad++.exe\", \"explorer.exe\")\n| extend AccountName = InitiatingProcessAccountName\n| project Timestamp, DeviceName, AccountName, FileName, FolderPath, InitiatingProcessFileName, SHA256\n| order by Timestamp desc"
+    },
+    {
+      "id": "c14217ae-96fd-4430-ad92-6bd650e977f9",
+      "name": "Shadow Copies Deleted or System Recovery Disabled",
+      "description": "Commands that remove the ways back before encryption: shadow copies deleted with vssadmin, wmic, diskshadow or PowerShell (Win32_ShadowCopy), shadow storage shrunk to delete them, Windows Server Backup catalogue or backups deleted with wbadmin, recovery and boot repair turned off with bcdedit or reagentc. Almost every ransomware family runs at least one of these minutes before encrypting: treat a hit as an emergency, isolate the device and check the backups.",
+      "group": "defender-for-endpoint",
+      "tactics": [
+        "Impact"
+      ],
+      "relevantTechniques": [
+        "T1490"
+      ],
+      "mitreNotApplicable": null,
+      "tags": [
+        "Hunting",
+        "Ransomware"
+      ],
+      "requiredDataConnectors": [],
+      "version": "1.0.0",
+      "added": "2026-12-14",
+      "updated": null,
+      "author": "Silvio Di Benedetto",
+      "credits": null,
+      "legacyId": null,
+      "path": "queries/defender-for-endpoint/shadow-copies-and-system-recovery-disabled.yaml",
+      "query": "let lookback = 30d;\nDeviceProcessEvents\n| where Timestamp > ago(lookback)\n| extend Cmd = tolower(ProcessCommandLine)\n| extend Action = case(\n    FileName =~ \"vssadmin.exe\" and Cmd has \"delete\" and Cmd has \"shadows\", \"vssadmin delete shadows\",\n    FileName =~ \"vssadmin.exe\" and Cmd has \"resize\" and Cmd has \"shadowstorage\", \"vssadmin resize shadowstorage\",\n    FileName =~ \"wmic.exe\" and Cmd has \"shadowcopy\" and Cmd has \"delete\", \"wmic shadowcopy delete\",\n    FileName =~ \"diskshadow.exe\" and Cmd has \"delete\", \"diskshadow delete\",\n    FileName in~ (\"powershell.exe\", \"pwsh.exe\") and Cmd has \"win32_shadowcopy\" and Cmd has_any (\"delete\", \"remove-\"), \"PowerShell Win32_ShadowCopy delete\",\n    FileName =~ \"wbadmin.exe\" and Cmd has \"delete\" and Cmd has_any (\"catalog\", \"systemstatebackup\", \"backup\"), \"wbadmin delete\",\n    FileName =~ \"bcdedit.exe\" and Cmd has \"recoveryenabled\" and Cmd has \"no\", \"bcdedit recovery disabled\",\n    FileName =~ \"bcdedit.exe\" and Cmd has \"bootstatuspolicy\" and Cmd has \"ignoreallfailures\", \"bcdedit ignore boot failures\",\n    FileName =~ \"reagentc.exe\" and Cmd has \"/disable\", \"Windows RE disabled\",\n    \"\")\n| where isnotempty(Action)\n| project Timestamp, DeviceName, Action, AccountName, ProcessCommandLine,\n    InitiatingProcessFileName, InitiatingProcessCommandLine, InitiatingProcessParentFileName\n| order by Timestamp desc"
     },
     {
       "id": "05116d48-0f9c-5e2b-a4df-b13d6eecf753",
@@ -3614,6 +3767,35 @@
       "query": "EmailAttachmentInfo\n| where Timestamp > ago(24h)\n| where FileType =~ \"zip\"\n| where SHA256 != \"\"\n| join kind=inner (\n    EmailEvents\n    | where DeliveryAction == \"Delivered\"\n    | where AttachmentCount > 0\n) on NetworkMessageId\n| project Timestamp, SenderFromAddress, RecipientEmailAddress, Subject, FileName, SHA256\n| join kind=leftouter (\n    DeviceFileEvents\n    | where InitiatingProcessFileName =~ \"explorer.exe\"\n    | where FileName endswith \".exe\"\n) on $left.SHA256 == $right.SHA256\n| where isnotempty(DeviceName)\n| project Timestamp, RecipientEmailAddress, Subject, FileName, SHA256, DeviceName\n| order by Timestamp desc"
     },
     {
+      "id": "e534520b-92e2-4c76-a9c1-6e91bb682025",
+      "name": "Break-Glass Account Sign-ins and Changes",
+      "description": "Every sign-in, successful or not, of the emergency access (break-glass) accounts and every change made to them: password resets, authentication methods, roles, Conditional Access exclusions. These accounts must stay unused outside real emergencies, so any row is worth an explanation. Put your accounts in breakGlassAccounts; if the list is empty the query falls back to accounts whose name contains \"breakglass\", \"break-glass\" or \"emergency\".",
+      "group": "entra-id",
+      "tactics": [
+        "InitialAccess",
+        "Persistence",
+        "PrivilegeEscalation"
+      ],
+      "relevantTechniques": [
+        "T1078.004",
+        "T1098.003"
+      ],
+      "mitreNotApplicable": null,
+      "tags": [
+        "Hunting",
+        "Authentication"
+      ],
+      "requiredDataConnectors": [],
+      "version": "1.0.0",
+      "added": "2026-12-14",
+      "updated": null,
+      "author": "Silvio Di Benedetto",
+      "credits": null,
+      "legacyId": null,
+      "path": "queries/entra-id/break-glass-account-activity.yaml",
+      "query": "let lookback = 30d;\nlet breakGlassAccounts = dynamic([]); // e.g. dynamic([\"bg-admin1@contoso.onmicrosoft.com\", \"bg-admin2@contoso.onmicrosoft.com\"])\nlet isBreakGlass = (upn: string) { iff(array_length(breakGlassAccounts) > 0, set_has_element(breakGlassAccounts, tolower(upn)),\n    tolower(upn) has_any (\"breakglass\", \"break-glass\", \"emergency\")) };\nunion\n(SigninLogs\n| where TimeGenerated > ago(lookback)\n| where isBreakGlass(UserPrincipalName)\n| project TimeGenerated, Account = UserPrincipalName, Activity = iff(ResultType == 0, \"Sign-in succeeded\", strcat(\"Sign-in failed (\", ResultType, \")\")),\n    Detail = strcat(AppDisplayName, \" from \", IPAddress, \" \", tostring(LocationDetails.countryOrRegion)), Actor = UserPrincipalName),\n(AuditLogs\n| where TimeGenerated > ago(lookback)\n| mv-expand Target = TargetResources\n| extend Account = tostring(Target.userPrincipalName)\n| where isnotempty(Account) and isBreakGlass(Account)\n| project TimeGenerated, Account, Activity = OperationName, Detail = Result,\n    Actor = coalesce(tostring(InitiatedBy.user.userPrincipalName), tostring(InitiatedBy.app.displayName)))\n| order by TimeGenerated desc"
+    },
+    {
       "id": "07280ca1-dd4c-5ceb-8341-db2c4b6a9bdb",
       "name": "Brute Force — Sign-in failures per user (last 24h)",
       "description": "Identifies accounts with more than 10 failed sign-in attempts in the last 24 hours, grouped by user and IP address. Primary indicator of brute force or password spray attacks.",
@@ -3638,6 +3820,33 @@
       "legacyId": "entra-1",
       "path": "queries/entra-id/brute-force-sign-in-failures-per-user-last-24h.yaml",
       "query": "SigninLogs\n| where TimeGenerated > ago(24h)\n| where ResultType != \"0\"\n| summarize\n    FailedAttempts = count(),\n    DistinctIPs    = dcount(IPAddress),\n    IPList         = make_set(IPAddress, 10),\n    AppList        = make_set(AppDisplayName, 5),\n    FirstSeen      = min(TimeGenerated),\n    LastSeen       = max(TimeGenerated)\n  by UserPrincipalName, UserDisplayName\n| where FailedAttempts > 10\n| order by FailedAttempts desc"
+    },
+    {
+      "id": "371a1133-6ab3-490f-9da2-44c4e13e9672",
+      "name": "Conditional Access Policy Created, Changed, Disabled or Deleted",
+      "description": "Changes to Conditional Access policies with who made them and the resulting state. A policy deleted, switched off or moved to report-only, or a new exclusion, can silently remove MFA or device requirements for everyone: attackers with an administrative role do it to keep access, and so do well-meaning administrators troubleshooting. Changes outside change windows or by unexpected accounts deserve a look.",
+      "group": "entra-id",
+      "tactics": [
+        "DefenseImpairment",
+        "Persistence"
+      ],
+      "relevantTechniques": [
+        "T1556.009"
+      ],
+      "mitreNotApplicable": null,
+      "tags": [
+        "Hunting",
+        "Authentication"
+      ],
+      "requiredDataConnectors": [],
+      "version": "1.0.0",
+      "added": "2026-12-14",
+      "updated": null,
+      "author": "Silvio Di Benedetto",
+      "credits": null,
+      "legacyId": null,
+      "path": "queries/entra-id/conditional-access-policy-changed-or-disabled.yaml",
+      "query": "let lookback = 30d;\nAuditLogs\n| where TimeGenerated > ago(lookback)\n| where OperationName in (\"Add conditional access policy\", \"Update conditional access policy\", \"Delete conditional access policy\")\n| extend Policy = tostring(TargetResources[0].displayName),\n    Actor = coalesce(tostring(InitiatedBy.user.userPrincipalName), tostring(InitiatedBy.app.displayName)),\n    ActorIP = tostring(InitiatedBy.user.ipAddress),\n    NewValue = tostring(TargetResources[0].modifiedProperties[0].newValue),\n    OldValue = tostring(TargetResources[0].modifiedProperties[0].oldValue)\n| extend NewState = extract(@'\"state\"\\s*:\\s*\"(\\w+)\"', 1, NewValue), OldState = extract(@'\"state\"\\s*:\\s*\"(\\w+)\"', 1, OldValue)\n| extend Risk = case(\n    OperationName == \"Delete conditional access policy\", \"deleted\",\n    NewState == \"disabled\" and OldState != \"disabled\", \"disabled\",\n    NewState == \"enabledForReportingButNotEnforced\" and OldState == \"enabled\", \"moved to report-only\",\n    NewValue has \"exclude\" and NewValue != OldValue, \"changed (check exclusions)\",\n    OperationName == \"Add conditional access policy\", \"created\",\n    \"changed\")\n| project TimeGenerated, Policy, Risk, OldState, NewState, Actor, ActorIP, OperationName\n| order by TimeGenerated desc"
     },
     {
       "id": "e46a9487-07d7-5ecd-86b2-1d32b0aa3088",
@@ -3666,6 +3875,34 @@
       "query": "AuditLogs\n| where TimeGenerated > ago(7d)\n| where OperationName in (\n    \"Add service principal credentials\",\n    \"Update application – Certificates and secrets management\"\n  )\n| extend\n    Actor          = tostring(InitiatedBy.user.userPrincipalName),\n    ActorIP        = tostring(InitiatedBy.user.ipAddress),\n    TargetApp      = tostring(TargetResources[0].displayName),\n    CredentialType = tostring(TargetResources[0].modifiedProperties[0].newValue)\n| project TimeGenerated, Actor, ActorIP, TargetApp, CredentialType, OperationName"
     },
     {
+      "id": "c5284c12-5459-427d-9b14-c6c2d89b08c4",
+      "name": "Device Code Flow Sign-ins (Device Code Phishing)",
+      "description": "Sign-ins that used the OAuth device code flow. Device code phishing sends the victim a legitimate Microsoft page where they type a code: the attacker receives the tokens, with MFA already satisfied. Few users have a real reason to use this flow (TVs, meeting room devices, CLI tools): users who never used it before in the baseline, sign-ins from several countries and successful sign-ins to Office apps deserve a look. Block the flow with a Conditional Access authentication-flows policy where it is not needed.",
+      "group": "entra-id",
+      "tactics": [
+        "InitialAccess",
+        "CredentialAccess"
+      ],
+      "relevantTechniques": [
+        "T1566.002",
+        "T1528"
+      ],
+      "mitreNotApplicable": null,
+      "tags": [
+        "Hunting",
+        "Phishing"
+      ],
+      "requiredDataConnectors": [],
+      "version": "1.0.0",
+      "added": "2026-12-14",
+      "updated": null,
+      "author": "Silvio Di Benedetto",
+      "credits": null,
+      "legacyId": null,
+      "path": "queries/entra-id/device-code-flow-sign-ins.yaml",
+      "query": "let lookback = 14d;\nlet baseline = 90d;\nlet knownUsers = SigninLogs\n| where TimeGenerated between (ago(baseline) .. ago(lookback))\n| where AuthenticationProtocol == \"deviceCode\"\n| distinct UserPrincipalName;\nSigninLogs\n| where TimeGenerated > ago(lookback)\n| where AuthenticationProtocol == \"deviceCode\"\n| summarize SignIns = count(), Successful = countif(ResultType == 0), FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated),\n    Apps = make_set(AppDisplayName, 10), IPs = make_set(IPAddress, 10), Countries = make_set(tostring(LocationDetails.countryOrRegion), 10),\n    UserAgents = make_set(UserAgent, 5)\n    by UserPrincipalName\n| extend NewToDeviceCode = UserPrincipalName !in (knownUsers), CountryCount = array_length(Countries)\n| order by NewToDeviceCode desc, CountryCount desc, Successful desc"
+    },
+    {
       "id": "ff76cd84-6b90-5534-9fd8-53d8a6dd11f5",
       "name": "MFA Fatigue — Repeatedly denied MFA pushes",
       "description": "Identifies users who have received more than 5 denied MFA push notifications within 1 hour. Used in MFA fatigue/push bombing attacks: the attacker floods the user with requests to wear them down until they accept.",
@@ -3690,6 +3927,34 @@
       "legacyId": "entra-2",
       "path": "queries/entra-id/mfa-fatigue-push-mfa-rifiutate-ripetutamente.yaml",
       "query": "SigninLogs\n| where TimeGenerated > ago(1h)\n| where AuthenticationDetails has \"MFA\"\n| mv-expand todynamic(AuthenticationDetails)\n| where AuthenticationDetails.authenticationMethod == \"Mobile app notification\"\n      and AuthenticationDetails.succeeded == \"false\"\n| summarize\n    PushDenied = count(),\n    IPList     = make_set(IPAddress, 5),\n    Locations  = make_set(Location, 5)\n  by UserPrincipalName, bin(TimeGenerated, 1h)\n| where PushDenied > 5\n| order by PushDenied desc"
+    },
+    {
+      "id": "be2a7205-2f70-441c-94ec-796babcb8c24",
+      "name": "OAuth Consent Granted to High-Risk Permissions (Illicit Consent)",
+      "description": "Consents to applications that grant mail, files, contacts, directory or offline access. In an illicit consent attack the user approves a malicious multi-tenant app and the attacker reads mailbox and files through its tokens, without the password and surviving password resets. User consents (IsAdminConsent = false) to apps never seen before are the riskiest. Revoke the grant and remove the service principal if the app is not known; restrict user consent to verified publishers and low-risk permissions.",
+      "group": "entra-id",
+      "tactics": [
+        "CredentialAccess",
+        "LateralMovement"
+      ],
+      "relevantTechniques": [
+        "T1528",
+        "T1550.001"
+      ],
+      "mitreNotApplicable": null,
+      "tags": [
+        "Hunting",
+        "Phishing"
+      ],
+      "requiredDataConnectors": [],
+      "version": "1.0.0",
+      "added": "2026-12-14",
+      "updated": null,
+      "author": "Silvio Di Benedetto",
+      "credits": null,
+      "legacyId": null,
+      "path": "queries/entra-id/oauth-consent-to-high-risk-permissions.yaml",
+      "query": "let lookback = 30d;\nlet riskyScopes = dynamic([\"Mail.Read\", \"Mail.ReadWrite\", \"Mail.Send\", \"MailboxSettings.ReadWrite\", \"Files.Read.All\", \"Files.ReadWrite.All\",\n    \"Sites.Read.All\", \"Sites.ReadWrite.All\", \"Contacts.Read\", \"Notes.Read.All\", \"Directory.Read.All\", \"Directory.ReadWrite.All\",\n    \"User.Read.All\", \"offline_access\", \"full_access_as_user\", \"EWS.AccessAsUser.All\", \"IMAP.AccessAsUser.All\", \"Chat.Read\", \"ChannelMessage.Read.All\"]);\nAuditLogs\n| where TimeGenerated > ago(lookback)\n| where OperationName == \"Consent to application\" and Result =~ \"success\"\n| extend AppName = tostring(TargetResources[0].displayName), AppId = tostring(TargetResources[0].id),\n    Actor = coalesce(tostring(InitiatedBy.user.userPrincipalName), tostring(InitiatedBy.app.displayName)),\n    ActorIP = tostring(InitiatedBy.user.ipAddress)\n| mv-expand Prop = TargetResources[0].modifiedProperties\n| extend PropName = tostring(Prop.displayName), PropValue = tostring(Prop.newValue)\n| summarize Permissions = take_anyif(PropValue, PropName == \"ConsentAction.Permissions\"),\n    IsAdminConsent = take_anyif(PropValue, PropName == \"ConsentContext.IsAdminConsent\")\n    by TimeGenerated, CorrelationId, AppName, AppId, Actor, ActorIP\n| extend Scopes = extract_all(@\"([A-Za-z]+\\.[A-Za-z\\.]+|offline_access|full_access_as_user)\", Permissions)\n| extend RiskyScopes = set_intersect(Scopes, riskyScopes)\n| where array_length(RiskyScopes) > 0\n| extend IsAdminConsent = IsAdminConsent has \"True\"\n| project TimeGenerated, AppName, AppId, Actor, ActorIP, IsAdminConsent, RiskyScopes, Permissions\n| order by IsAdminConsent asc, TimeGenerated desc"
     },
     {
       "id": "ac1cc9de-2b91-5fcc-9f16-e42b2ce5e929",
@@ -3741,6 +4006,28 @@
       "legacyId": "entra-5",
       "path": "queries/entra-id/sign-ins-from-multiple-countries-in-short-time-window.yaml",
       "query": "SigninLogs\n| where TimeGenerated > ago(1d)\n| where ResultType == \"0\"\n| summarize\n    START = min(TimeGenerated),\n    END = max(TimeGenerated),\n    CountPerCountry = dcount(Location),\n    Nations = make_set(Location),\n    CountPerCity = dcount(tostring(LocationDetails.city)),\n    All_Cities = make_set(tostring(LocationDetails.city))\n    by UserPrincipalName\n| where CountPerCountry > 1\n| order by CountPerCountry desc"
+    },
+    {
+      "id": "fe7e6f78-2a8a-4e53-b29e-238d17b70cdf",
+      "name": "Users Still Using SMS or Voice for MFA (Retirement on February 1, 2027)",
+      "description": "Users who completed sign-in with a text message or a phone call in the period, with how often and when they last did it. Microsoft retires Microsoft-provided SMS and voice authentication from February 1, 2027 (July 1, 2027 for Global Administrators and external users): after that date users whose only method is SMS or voice are forced to register a passkey during sign-in. Move these users to passkeys or Microsoft Authenticator first; UsedOtherMethods = false marks the ones at highest risk of being blocked. See https://learn.microsoft.com/entra/identity/authentication/concept-sms-voice-retirement",
+      "group": "entra-id",
+      "tactics": [],
+      "relevantTechniques": [],
+      "mitreNotApplicable": "Authentication method hygiene and migration planning, not a detection of attacker activity",
+      "tags": [
+        "Investigation",
+        "Authentication"
+      ],
+      "requiredDataConnectors": [],
+      "version": "1.0.0",
+      "added": "2026-12-14",
+      "updated": null,
+      "author": "Silvio Di Benedetto",
+      "credits": null,
+      "legacyId": null,
+      "path": "queries/entra-id/users-still-using-sms-or-voice-mfa.yaml",
+      "query": "let lookback = 30d;\nlet phoneMethods = dynamic([\"Text message\", \"Phone call\", \"SMS Sign-in\", \"Phone call approval (Authentication phone)\",\n    \"Phone call approval (Alternate phone)\", \"Phone call approval (Office phone)\"]);\nSigninLogs\n| where TimeGenerated > ago(lookback)\n| where ResultType == 0\n| mv-expand Detail = todynamic(AuthenticationDetails)\n| extend Method = tostring(Detail.authenticationMethod), Succeeded = tostring(Detail.succeeded) =~ \"true\"\n| where Succeeded and isnotempty(Method) and Method !in (\"Previously satisfied\", \"Password\")\n| summarize PhoneSignIns = countif(Method in (phoneMethods)), OtherSignIns = countif(Method !in (phoneMethods)),\n    PhoneMethods = make_set_if(Method, Method in (phoneMethods)), LastPhoneUse = maxif(TimeGenerated, Method in (phoneMethods)),\n    Apps = make_set_if(AppDisplayName, Method in (phoneMethods), 10)\n    by UserPrincipalName, UserType\n| where PhoneSignIns > 0\n| extend UsedOtherMethods = OtherSignIns > 0\n| order by UsedOtherMethods asc, PhoneSignIns desc"
     },
     {
       "id": "8c9b5ccd-6d35-51ca-bf89-21b263a7ba6e",
@@ -4623,6 +4910,33 @@
       "legacyId": "veeam-1",
       "path": "queries/veeam/veeam-backup-job-status-syslog.yaml",
       "query": "Syslog\n| where Computer contains \"tck01\" // replace with your Veeam server hostname\n| extend BackupStatus = iff(SyslogMessage contains \"has been completed\" and SeverityLevel == \"info\", \"✅\",\n        iff(SyslogMessage contains \"has been completed\" and SeverityLevel == \"warn\", \"⚠️\",\n            iff(SyslogMessage contains \"has not been completed\" and SeverityLevel == \"error\", \"❌\", \"⚠️\")))\n| extend SeverityLabel = case(\n    SeverityLevel contains \"info\",  \"✅ Success\",\n    SeverityLevel contains \"error\", \"❌ Failure\",\n    'none')\n| project EventTime, BackupStatus, SeverityLevel, SeverityLabel, SyslogMessage\n| sort by EventTime desc"
+    },
+    {
+      "id": "13eec999-f022-4757-868a-b041e0dce189",
+      "name": "Veeam Backups Deleted or Protection Weakened",
+      "description": "Ransomware operators destroy backups before encrypting. The query collects three kinds of evidence: Veeam syslog events about backups, restore points, jobs or repositories deleted or removed by a user (the daily retention runs as SYSTEM and is left out), immutability, encryption or four-eyes settings changed, malware found by the scan (not the routine start and end of the scan sessions); Veeam PowerShell cmdlets that remove backups, restore points, jobs or repositories; backup files (.vbk, .vib, .vrb, .vbm) deleted by processes other than Veeam itself, which handles retention on its own. Tables that are not collected are skipped. Replace the Computer filter with your Veeam servers if syslog also arrives from other sources.",
+      "group": "veeam",
+      "tactics": [
+        "Impact"
+      ],
+      "relevantTechniques": [
+        "T1490",
+        "T1485"
+      ],
+      "mitreNotApplicable": null,
+      "tags": [
+        "Hunting",
+        "Ransomware"
+      ],
+      "requiredDataConnectors": [],
+      "version": "1.0.0",
+      "added": "2026-12-14",
+      "updated": null,
+      "author": "Silvio Di Benedetto",
+      "credits": null,
+      "legacyId": null,
+      "path": "queries/veeam/veeam-backups-deleted-or-protection-weakened.yaml",
+      "query": "let lookback = 30d;\nunion isfuzzy=true\n(Syslog\n| where TimeGenerated > ago(lookback)\n| where SyslogMessage has \"Veeam\" or ProcessName has \"Veeam\"\n| extend EventId = extract(@\"instanceId=(\\d+)\", 1, SyslogMessage),\n    Desc = coalesce(extract(@'Description=\"([^\"]*)', 1, SyslogMessage), SyslogMessage)\n// retention removes old restore points as SYSTEM every day: only removals by a user count\n| where (Desc has_any (\"deleted\", \"removed\") and Desc has_any (\"backup\", \"restore point\", \"job\", \"repository\", \"snapshot\")\n        and not(Desc matches regex @\"(?i)by user (NT AUTHORITY\\\\)?SYSTEM\\b\") and not(Desc has \"cannot be deleted\"))\n    or Desc has_any (\"immutability\", \"immutable\", \"encryption password\", \"four-eyes\")\n    // scan sessions start and finish every day: only actual findings count\n    or (Desc has_any (\"malware\", \"infected\", \"suspicious\") and not(Desc has \"session has\"))\n| project Timestamp = TimeGenerated, DeviceName = Computer, Signal = strcat(\"Veeam event \", EventId), Detail = Desc,\n    Actor = extract(@\"(?i)by user ([^\\s\\.]+)\", 1, Desc)),\n(DeviceProcessEvents\n| where Timestamp > ago(lookback)\n| where FileName in~ (\"powershell.exe\", \"pwsh.exe\")\n| where ProcessCommandLine has_any (\"Remove-VBRBackup\", \"Remove-VBRRestorePoint\", \"Remove-VBRJob\", \"Remove-VBRBackupRepository\",\n    \"Remove-VBRBackupCopyJob\", \"Set-VBRBackupRepository\", \"Disable-VBRJob\")\n| project Timestamp, DeviceName, Signal = \"Veeam PowerShell removal\", Detail = ProcessCommandLine, Actor = AccountName),\n(DeviceFileEvents\n| where Timestamp > ago(lookback)\n| where ActionType == \"FileDeleted\"\n| where FileName matches regex @\"(?i)\\.(vbk|vib|vrb|vbm|vlb)$\"\n| where not(InitiatingProcessFileName startswith \"Veeam\")\n| summarize FirstDeleted = min(Timestamp), Files = count(), Sample = take_any(FolderPath)\n    by DeviceName, InitiatingProcessFileName, Actor = InitiatingProcessAccountName, Hour = bin(Timestamp, 1h)\n| project Timestamp = FirstDeleted, DeviceName, Signal = \"Backup files deleted outside Veeam\",\n    Detail = strcat(Files, \" files by \", InitiatingProcessFileName, \", e.g. \", Sample), Actor)\n| order by Timestamp desc"
     },
     {
       "id": "9ae118e9-ee6c-5dd0-8565-c44acf1b60e5",

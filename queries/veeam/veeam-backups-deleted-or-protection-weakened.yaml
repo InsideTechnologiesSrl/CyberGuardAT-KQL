@@ -1,0 +1,48 @@
+id: 13eec999-f022-4757-868a-b041e0dce189
+name: 'Veeam Backups Deleted or Protection Weakened'
+description: |
+  Ransomware operators destroy backups before encrypting. The query collects three kinds of evidence: Veeam syslog events about backups, restore points, jobs or repositories deleted or removed by a user (the daily retention runs as SYSTEM and is left out), immutability, encryption or four-eyes settings changed, malware found by the scan (not the routine start and end of the scan sessions); Veeam PowerShell cmdlets that remove backups, restore points, jobs or repositories; backup files (.vbk, .vib, .vrb, .vbm) deleted by processes other than Veeam itself, which handles retention on its own. Tables that are not collected are skipped. Replace the Computer filter with your Veeam servers if syslog also arrives from other sources.
+group: veeam
+tactics:
+  - Impact
+relevantTechniques:
+  - T1490
+  - T1485
+tags:
+  - Hunting
+  - Ransomware
+version: 1.0.0
+added: 2026-12-14
+author: Silvio Di Benedetto
+query: |
+  let lookback = 30d;
+  union isfuzzy=true
+  (Syslog
+  | where TimeGenerated > ago(lookback)
+  | where SyslogMessage has "Veeam" or ProcessName has "Veeam"
+  | extend EventId = extract(@"instanceId=(\d+)", 1, SyslogMessage),
+      Desc = coalesce(extract(@'Description="([^"]*)', 1, SyslogMessage), SyslogMessage)
+  // retention removes old restore points as SYSTEM every day: only removals by a user count
+  | where (Desc has_any ("deleted", "removed") and Desc has_any ("backup", "restore point", "job", "repository", "snapshot")
+          and not(Desc matches regex @"(?i)by user (NT AUTHORITY\\)?SYSTEM\b") and not(Desc has "cannot be deleted"))
+      or Desc has_any ("immutability", "immutable", "encryption password", "four-eyes")
+      // scan sessions start and finish every day: only actual findings count
+      or (Desc has_any ("malware", "infected", "suspicious") and not(Desc has "session has"))
+  | project Timestamp = TimeGenerated, DeviceName = Computer, Signal = strcat("Veeam event ", EventId), Detail = Desc,
+      Actor = extract(@"(?i)by user ([^\s\.]+)", 1, Desc)),
+  (DeviceProcessEvents
+  | where Timestamp > ago(lookback)
+  | where FileName in~ ("powershell.exe", "pwsh.exe")
+  | where ProcessCommandLine has_any ("Remove-VBRBackup", "Remove-VBRRestorePoint", "Remove-VBRJob", "Remove-VBRBackupRepository",
+      "Remove-VBRBackupCopyJob", "Set-VBRBackupRepository", "Disable-VBRJob")
+  | project Timestamp, DeviceName, Signal = "Veeam PowerShell removal", Detail = ProcessCommandLine, Actor = AccountName),
+  (DeviceFileEvents
+  | where Timestamp > ago(lookback)
+  | where ActionType == "FileDeleted"
+  | where FileName matches regex @"(?i)\.(vbk|vib|vrb|vbm|vlb)$"
+  | where not(InitiatingProcessFileName startswith "Veeam")
+  | summarize FirstDeleted = min(Timestamp), Files = count(), Sample = take_any(FolderPath)
+      by DeviceName, InitiatingProcessFileName, Actor = InitiatingProcessAccountName, Hour = bin(Timestamp, 1h)
+  | project Timestamp = FirstDeleted, DeviceName, Signal = "Backup files deleted outside Veeam",
+      Detail = strcat(Files, " files by ", InitiatingProcessFileName, ", e.g. ", Sample), Actor)
+  | order by Timestamp desc
